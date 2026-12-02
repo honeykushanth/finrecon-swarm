@@ -1,4 +1,4 @@
-﻿# tools/agent_tools.py
+# tools/agent_tools.py
 import json
 from pathlib import Path
 from typing import List
@@ -8,6 +8,8 @@ from tools.osint_tools import (
     enumerate_subdomains_crtsh,
     resolve_subdomains_to_ips,
     lookup_asn_info,
+    inspect_email_dns_posture,
+    check_dangling_cnames,
 )
 from tools.infra_tools import profile_ip_internetdb, profile_multiple_ips
 from tools.vuln_tools import prioritize_and_enrich_cves
@@ -29,11 +31,33 @@ def passive_subdomain_recon(domain: str) -> str:
 @tool
 def resolve_hosts_to_ips(subdomains: List[str]) -> str:
     """
-    Resolves a list of subdomains to IPv4 addresses using a resilient 3-tier resolver
-    (dnspython -> OS socket -> Google DNS-over-HTTPS).
+    Concurrently resolves a list of subdomains to IPv4 addresses using a resilient
+    3-tier resolver (dnspython -> OS socket -> Google DNS-over-HTTPS).
     Input: list of subdomain strings.
     """
     data = resolve_subdomains_to_ips(subdomains)
+    return json.dumps(data, indent=2)
+
+
+@tool
+def passive_email_dns_posture(domain: str) -> str:
+    """
+    Passively checks MX, SPF, DMARC, and CAA DNS records to identify BFSI email
+    spoofing and certificate issuance hygiene gaps.
+    Input: root domain string.
+    """
+    data = inspect_email_dns_posture(domain)
+    return json.dumps(data, indent=2)
+
+
+@tool
+def passive_dangling_cname_check(subdomains: List[str]) -> str:
+    """
+    Passively checks CNAME records of discovered subdomains for unresolvable
+    NXDOMAIN targets (subdomain takeover risk) without contacting target web servers.
+    Input: list of subdomain strings.
+    """
+    data = check_dangling_cnames(subdomains)
     return json.dumps(data, indent=2)
 
 
@@ -62,10 +86,10 @@ def passive_infrastructure_profile(ip_addresses: List[str]) -> str:
 @tool
 def enrich_and_prioritize_cves(cve_ids: List[str]) -> str:
     """
-    Cross-references a list of CVE IDs against CISA KEV (actively exploited / ransomware)
-    and enriches the top priority CVEs via NVD API 2.0 (with OSV fallback) including
-    CVSS scores and PCI-DSS Req 6.3 (>30 days old) flags.
-    Input: list of CVE ID strings (e.g., ['CVE-2021-44790', 'CVE-2023-25690']).
+    Cross-references a list of CVE IDs against CISA KEV and FIRST.org EPSS
+    and enriches top priority CVEs via NVD API 2.0 (with OSV fallback) including
+    CVSS scores, EPSS probability, and PCI-DSS Req 6.3 (>30 days old) flags.
+    Input: list of CVE ID strings.
     """
     data = prioritize_and_enrich_cves(cve_ids, max_enrich=5)
     return json.dumps(data, indent=2)
@@ -83,7 +107,12 @@ def load_bfsi_compliance_kb() -> str:
     return kb_path.read_text(encoding="utf-8-sig")
 
 
-# Grouped toolkits ready to bind to each LangGraph agent in Phase 4
-OSINT_AGENT_TOOLS = [passive_subdomain_recon, resolve_hosts_to_ips, passive_asn_lookup]
+OSINT_AGENT_TOOLS = [
+    passive_subdomain_recon,
+    resolve_hosts_to_ips,
+    passive_email_dns_posture,
+    passive_dangling_cname_check,
+    passive_asn_lookup,
+]
 INFRA_AGENT_TOOLS = [passive_infrastructure_profile]
 VULN_AGENT_TOOLS = [enrich_and_prioritize_cves, load_bfsi_compliance_kb]

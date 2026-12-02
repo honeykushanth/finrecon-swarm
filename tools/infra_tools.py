@@ -1,8 +1,12 @@
-﻿# tools/infra_tools.py
-from typing import Dict, List, Any
-import requests
+# tools/infra_tools.py
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Any, Dict, List
 
-HEADERS = {"User-Agent": "FinRecon-Swarm/1.0 (Academic-Passive-OSINT)"}
+from tools.http_client import get_http_session
+from utils.logging_config import get_logger
+from utils.validation import is_valid_ipv4
+
+logger = get_logger(__name__)
 
 BFSI_SENSITIVE_PORTS = {
     21: "FTP (Plaintext / Backup Exposure - NYDFS 500.15, DORA Art. 11)",
@@ -20,8 +24,15 @@ BFSI_SENSITIVE_PORTS = {
 }
 
 THIRD_PARTY_APPLIANCE_VENDORS = (
-    "citrix", "fortinet", "cisco", "f5", "paloaltonetworks",
-    "pulse_secure", "ivanti", "juniper", "checkpoint"
+    "citrix",
+    "fortinet",
+    "cisco",
+    "f5",
+    "paloaltonetworks",
+    "pulse_secure",
+    "ivanti",
+    "juniper",
+    "checkpoint",
 )
 
 
@@ -30,9 +41,23 @@ def profile_ip_internetdb(ip: str) -> Dict[str, Any]:
     Passively profiles an IP address via Shodan InternetDB without touching the target.
     Enriches raw output with BFSI port risk flags and DORA third-party vendor flags.
     """
+    if not is_valid_ipv4(ip):
+        return {
+            "ip": ip,
+            "ports": [],
+            "cpes": [],
+            "vulns": [],
+            "hostnames": [],
+            "tags": [],
+            "bfsi_port_alerts": [],
+            "supply_chain_cpes": [],
+            "status": "Invalid IPv4 address",
+        }
+
     url = f"https://internetdb.shodan.io/{ip}"
     try:
-        resp = requests.get(url, headers=HEADERS, timeout=10)
+        session = get_http_session()
+        resp = session.get(url, timeout=10)
         if resp.status_code == 404:
             return {
                 "ip": ip,
@@ -43,21 +68,23 @@ def profile_ip_internetdb(ip: str) -> Dict[str, Any]:
                 "tags": [],
                 "bfsi_port_alerts": [],
                 "supply_chain_cpes": [],
-                "status": "No passive records found in InternetDB"
+                "status": "No passive records found in InternetDB",
             }
         resp.raise_for_status()
         data = resp.json()
 
-        ports = data.get("ports", [])
+        ports = sorted(set(data.get("ports", [])))
         cpes = data.get("cpes", [])
 
         bfsi_port_alerts = [
             f"Port {p}: {BFSI_SENSITIVE_PORTS[p]}"
-            for p in ports if p in BFSI_SENSITIVE_PORTS
+            for p in ports
+            if p in BFSI_SENSITIVE_PORTS
         ]
 
         supply_chain_cpes = [
-            cpe for cpe in cpes
+            cpe
+            for cpe in cpes
             if any(vendor in cpe.lower() for vendor in THIRD_PARTY_APPLIANCE_VENDORS)
         ]
 
@@ -70,10 +97,11 @@ def profile_ip_internetdb(ip: str) -> Dict[str, Any]:
             "tags": data.get("tags", []),
             "bfsi_port_alerts": bfsi_port_alerts,
             "supply_chain_cpes": supply_chain_cpes,
-            "status": "Success"
+            "status": "Success",
         }
 
     except Exception as e:
+        logger.warning("InternetDB lookup failed for %s: %s", ip, str(e))
         return {
             "ip": ip,
             "ports": [],
@@ -83,16 +111,27 @@ def profile_ip_internetdb(ip: str) -> Dict[str, Any]:
             "tags": [],
             "bfsi_port_alerts": [],
             "supply_chain_cpes": [],
-            "status": f"Error: {str(e)}"
+            "status": f"Error: {str(e)}",
         }
 
 
-def profile_multiple_ips(ips: List[str], max_ips: int = 10) -> Dict[str, Dict[str, Any]]:
+def profile_multiple_ips(
+    ips: List[str], max_ips: int = 10, max_workers: int = 5
+) -> Dict[str, Dict[str, Any]]:
     """
-    Profiles up to `max_ips` passively via InternetDB and returns a dictionary
-    matching AgentState['infrastructure_map'].
+    Concurrently profiles up to `max_ips` passively via InternetDB and returns a
+    deterministically ordered dictionary matching AgentState['infrastructure_map'].
     """
-    results: Dict[str, Dict[str, Any]] = {}
-    for ip in ips[:max_ips]:
-        results[ip] = profile_ip_internetdb(ip)
-    return results
+    selected = list(dict.fromkeys(ip.strip() for ip in ips if ip and ip.strip()))[:max_ips]
+    if not selected:
+        return {}
+
+    raw_results: Dict[str, Dict[str, Any]] = {}
+    workers = min(max_workers, len(selected))
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        future_map = {executor.submit(profile_ip_internetdb, ip): ip for ip in selected}
+        for future in as_completed(future_map):
+            ip = future_map[future]
+            raw_results[ip] = future.result()
+
+    return {ip: raw_results[ip] for ip in selected if ip in raw_results}

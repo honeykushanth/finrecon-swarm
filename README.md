@@ -5,25 +5,26 @@
 [![LLMs](https://img.shields.io/badge/LLMs-Groq_%2B_Ollama_Failover-F55036?style=flat-square)](https://console.groq.com/)
 [![UI](https://img.shields.io/badge/Frontend-Streamlit-FF4B4B?style=flat-square&logo=streamlit&logoColor=white)](https://streamlit.io/)
 [![Mode](https://img.shields.io/badge/Recon-100%25_Passive_OSINT-2E7D32?style=flat-square)](#ethical-guardrail)
-[![Tests](https://img.shields.io/badge/Tests-6%2F6_Passing-success?style=flat-square)](#automated-testing--failover-verification)
+[![CI](https://img.shields.io/github/actions/workflow/status/honeykushanth/finrecon-swarm/ci.yml?label=CI&style=flat-square)](.github/workflows/ci.yml)
 
-**FinRecon-Swarm** is an end-to-end, autonomous multi-agent cybersecurity framework built with **LangGraph** and **100% free, open-weight LLMs** (Groq cloud inference with automatic local Ollama failover). Purpose-built for the **Banking, Financial Services, and Insurance (BFSI)** sector, it performs strictly passive external attack surface discovery, prioritizes actively exploited vulnerabilities via **CISA KEV** and **NVD API 2.0**, maps technical findings directly to financial regulatory controls, and synthesizes CISO-ready **Markdown and Executive PDF** risk reports.
+**FinRecon-Swarm** is a solo-engineered, end-to-end autonomous multi-agent cybersecurity framework built with **LangGraph** and **100% free, open-weight LLMs** (Groq cloud inference with Cloud Fast-Tier Fallback and automatic local Ollama failover). Purpose-built for the **Banking, Financial Services, and Insurance (BFSI)** sector, it performs strictly passive external attack surface discovery, enriches vulnerabilities with **CISA KEV**, **FIRST.org EPSS**, and **NVD API 2.0**, computes a **deterministic 0-100 External Risk Score (Grade A-F)**, maps findings to financial regulatory controls, and generates CISO-ready **Markdown, Executive PDF, CSV, and JSON** deliverables.
 
 ---
 
 ## Ethical Guardrail
 
-> **100% Passive Reconnaissance Only:** FinRecon-Swarm relies exclusively on public threat intelligence and passive telemetry (Certificate Transparency logs, DNS/DoH, BGP/ASN registries, Shodan InternetDB, CISA KEV, NVD, and OSV). It performs **zero active exploitation**, **zero credential testing**, and **zero intrusive port scanning**. Run only against authorized targets or explicitly permitted sandboxes (such as `scanme.nmap.org`).
+> **100% Passive Reconnaissance Only:** FinRecon-Swarm relies exclusively on public threat intelligence and passive telemetry (Certificate Transparency logs, DNS/DoH, BGP/ASN registries, Shodan InternetDB, CISA KEV, FIRST.org EPSS, NVD API 2.0, and OSV). It performs **zero active port scanning**, **zero active HTTP probing**, **zero credential testing**, and **zero exploitation**. Run only against authorized targets or explicitly permitted sandboxes (such as `scanme.nmap.org`).
 
 ---
 
 ## Key Engineering Highlights
 
-* **Zero-Cost, Resilient LLM Failover:** Routes fast orchestration to Groq (`openai/gpt-oss-20b`) and deep compliance/report synthesis to `openai/gpt-oss-120b` using native **JSON Mode**. If Groq returns `HTTP 429` (rate limit) or experiences an outage, execution fails over seamlessly to a local **Ollama (`llama3.1`)** instance without crashing the graph.
-* **BFSI-Aware Asset Prioritization:** Automatically elevates high-value financial subdomains (`pay.*`, `portal.*`, `api.*`, `swift.*`, `vpn.*`, `auth.*`) from Certificate Transparency logs and passively detects expired SSL/TLS certificates.
-* **3-Tier Resilient Networking:** Uses a cascading DNS resolver (`dnspython` -> OS socket -> Google DNS-over-HTTPS over Port 443) and dual-source ASN resolution (`BGPView` -> `ipinfo.io`), ensuring reliability even on restrictive campus or enterprise networks.
-* **Active Exploitation & Supply-Chain Triage:** Cross-references discovered CVEs against the live **CISA KEV** catalog to flag active ransomware chains (**DORA Art. 11**), checks CVE publication age against the 30-day threshold (**PCI-DSS Req 6.3**), and flags exposed third-party perimeter appliances like Citrix, Fortinet, Cisco, and F5 (**DORA Art. 28**).
-* **Executive Command Center & PDF Generation:** Streams LangGraph node transitions live in a **Streamlit** dashboard with KPI cards, an interactive severity-filterable Compliance Risk Register, a Failover Audit Log, and one-click styled **A4 Executive PDF** and **Markdown** exports.
+* **Zero-Waste Policy Routing & 3-Tier LLM Failover:** `supervisor_node` acts as a **Deterministic Policy Router** (zero wasted LLM calls on state transitions), reserving LLM quota strictly for reasoning nodes (`vuln_agent` and `report_agent`). Primary synthesis uses Groq `openai/gpt-oss-120b` (JSON Mode) with automatic failover to Groq `openai/gpt-oss-20b` (**Cloud Fast-Tier Fallback**) and then local **Ollama (`llama3.1`)** on HTTP 429, timeout, or outage.
+* **Passive Email, DNS Trust & Takeover Checks:** Passively inspects **MX, SPF, DMARC, and CAA** DNS records via the resilient 3-tier resolver (`dnspython` -> OS socket -> Google DoH) and flags dangling `CNAME` records pointing to `NXDOMAIN` targets without sending HTTP requests to target servers.
+* **CISA KEV + FIRST.org EPSS + NVD/OSV Prioritization:** Cross-references CVEs against live **CISA KEV** (ransomware/active exploitation), batch-queries **FIRST.org EPSS** in URL-safe chunks (50 CVEs per batch for hosts with 130+ CVEs) for 30-day exploitation probability (%), and enriches top priority CVEs via **NVD API 2.0** with **OSV.dev** fallback.
+* **Deterministic BFSI Risk Scoring & Compliance Guardrail:** Pydantic v2 schemas (`state_schema.py`) and a deterministic reconciliation pass (`_reconcile_findings`) guarantee no KEV CVE, sensitive port alert, expired certificate, dangling CNAME, or email spoofing gap is ever dropped by an LLM, powering a mathematically grounded **0-100 Risk Score & A-F Grade**.
+* **Concurrent Network I/O & Resilient Retries:** Uses `ThreadPoolExecutor` concurrency for DNS/DoH resolution and Shodan InternetDB lookups, backed by a thread-local `requests.Session` with exponential retry/backoff.
+* **Executive Streamlit Command Center & Scan History:** Live LangGraph node streaming, Risk Score/Grade card, Altair severity & regulatory framework charts, Email/DNS posture panel, JSON snapshot history (`reports/history/`), and one-click **PDF, Markdown, CSV, and JSON** exports.
 
 ---
 
@@ -31,46 +32,46 @@
 
 ```mermaid
 flowchart TD
-    START([Target Domain Input]) --> SUP[Supervisor Agent<br/>Groq gpt-oss-20b]
-    SUP -->|Stage 1| OSINT[BFSI Asset & OSINT Mapper<br/>crt.sh + 3-Tier DNS/DoH + BGPView/ipinfo]
+    START([Validated Target Domain]) --> SUP[Supervisor Node<br/>Deterministic Policy Router]
+    SUP -->|Stage 1| OSINT[BFSI Asset & OSINT Mapper<br/>crt.sh + Concurrent 3-Tier DNS/DoH + SPF/DMARC/CAA/CNAME + ASN]
     OSINT --> SUP
-    SUP -->|Stage 2| INFRA[Infrastructure & Service Profiler<br/>Shodan InternetDB + BFSI Port & Vendor Alerts]
+    SUP -->|Stage 2| INFRA[Infrastructure Profiler<br/>Concurrent Shodan InternetDB + BFSI Port & DORA Vendor Alerts]
     INFRA --> SUP
-    SUP -->|Stage 3| VULN[Vulnerability & Compliance Analyst<br/>Groq gpt-oss-120b + CISA KEV + NVD/OSV + BFSI KB]
+    SUP -->|Stage 3| VULN[Vulnerability & Compliance Analyst<br/>Groq gpt-oss-120b + CISA KEV + EPSS + NVD/OSV + Guardrail Reconciliation]
     VULN --> SUP
-    SUP -->|Stage 4| REPORT[Report Synthesizer<br/>Groq gpt-oss-120b -> Markdown & Executive PDF]
+    SUP -->|Stage 4| REPORT[Report Synthesizer<br/>Groq gpt-oss-120b -> Risk Score + Markdown + Executive PDF + Snapshot]
     REPORT --> SUP
-    SUP -->|Complete| END([Streamlit Dashboard & Export])
+    SUP -->|Complete| END([Streamlit Dashboard / Batch Consumer])
 
-    SUP -.->|HTTP 429 / Outage Failover| OLLAMA[(Local Ollama<br/>llama3.1)]
-    VULN -.->|HTTP 429 / Outage Failover| OLLAMA
-    REPORT -.->|HTTP 429 / Outage Failover| OLLAMA
+    VULN -.->|Tier 2: Cloud Fast-Tier Fallback| FAST[Groq gpt-oss-20b]
+    REPORT -.->|Tier 2: Cloud Fast-Tier Fallback| FAST
+    FAST -.->|Tier 3: HTTP 429 / Outage Failover| OLLAMA[(Local Ollama llama3.1)]
 ```
 
 ---
 
 ## Agent Swarm & Open-Source LLM Mapping
 
-| Agent Node | Responsibility | Primary LLM (Free Tier) | Automatic Failover | Equipped Tools |
+| Agent Node | Responsibility | Primary Tier | Secondary & Local Failover | Equipped Tools |
 | :--- | :--- | :--- | :--- | :--- |
-| **Supervisor** | Stateful DAG routing, loop protection, tactical directives | Groq (`openai/gpt-oss-20b`) | Ollama (`llama3.1`) | LangGraph State Router |
-| **BFSI OSINT Mapper** | Passive subdomain discovery, expired SSL detection, DNS/DoH, ASN lookup | Deterministic Tool Node | N/A | `crt.sh`, `dnspython` + DoH, BGPView / `ipinfo.io` |
-| **Infrastructure Profiler** | Passive port/service/CPE profiling, BFSI port & supply-chain alerts | Deterministic Tool Node | N/A | Shodan InternetDB API |
-| **Vulnerability & Compliance Analyst** | CISA KEV / ransomware triage, NVD/OSV enrichment, regulatory control mapping | Groq (`openai/gpt-oss-120b`, JSON Mode) | Ollama (`llama3.1`) | CISA KEV, NVD API 2.0, OSV.dev, `bfsi_compliance_kb.md` |
-| **Report Synthesizer** | CISO-ready Markdown & PDF risk report with 30/60/90-day remediation roadmap | Groq (`openai/gpt-oss-120b`) | Ollama (`llama3.1`) | `report_template.md`, `fpdf2` PDF Exporter |
+| **Supervisor** | **Deterministic Policy Router** (stateful DAG transitions & loop protection) | Deterministic Python Policy | N/A (0 LLM tokens) | LangGraph State Router |
+| **BFSI OSINT Mapper** | Passive subdomain discovery, expired SSL detection, DNS/DoH, SPF/DMARC/CAA, dangling CNAMEs, ASN | Deterministic Tool Node | N/A | `crt.sh`, `dnspython` + DoH, BGPView / `ipinfo.io` |
+| **Infrastructure Profiler** | Concurrent passive port/service/CPE profiling, BFSI port & supply-chain alerts | Deterministic Tool Node | N/A | Shodan InternetDB API |
+| **Vulnerability & Compliance Analyst** | CISA KEV + EPSS + NVD/OSV enrichment, BFSI control mapping, Pydantic reconciliation, Risk Score | Groq (`openai/gpt-oss-120b`, JSON Mode) | Groq `openai/gpt-oss-20b` -> Ollama (`llama3.1`) | CISA KEV, FIRST.org EPSS, NVD 2.0, OSV.dev, `bfsi_compliance_kb.md` |
+| **Report Synthesizer** | CISO-ready Markdown, Executive PDF banner/tables, and JSON snapshot persistence | Groq (`openai/gpt-oss-120b`) | Groq `openai/gpt-oss-20b` -> Ollama (`llama3.1`) | `report_template.md`, `fpdf2` PDF Exporter |
 
 ---
 
 ## BFSI Regulatory Compliance Coverage
 
-All vulnerability and perimeter findings are evaluated against the structured ruleset in `bfsi_compliance_kb.md`:
+All vulnerability, perimeter, and DNS/email trust findings are evaluated against `bfsi_compliance_kb.md`:
 
 | Regulatory Framework | Primary Focus | Automated Trigger Examples |
 | :--- | :--- | :--- |
-| **PCI-DSS v4.0** | Cardholder data & payment infrastructure | Unpatched CVEs > 30 days (Req 6.3), expired/weak TLS on payment endpoints (Req 4.2), internet-exposed databases (Req 11.2), default configs (Req 2.2) |
-| **DORA (EU)** | Operational resilience & ICT supply chain | DoS-prone vulnerabilities (Art. 9), CISA KEV ransomware chains & exposed backup ports (Art. 11), third-party appliances like Citrix/Fortinet/Cisco/F5 (Art. 28) |
-| **NYDFS 23 NYCRR Part 500** | Banking cybersecurity baseline | Exposed RDP/SSH/VPN remote access lacking MFA verification (Sec 500.12), unencrypted HTTP/FTP/Telnet services (Sec 500.15) |
-| **GLBA Safeguards Rule** | Consumer financial privacy | Information disclosure risks exposing PII or backend credentials |
+| **PCI-DSS v4.0** | Cardholder data & payment infrastructure | Unpatched CVEs > 30 days & high EPSS >= 50% (Req 6.3), expired TLS or missing DNS CAA (Req 4.2), internet-exposed databases (Req 11.2), default configs (Req 2.2) |
+| **DORA (EU)** | Operational resilience & ICT supply chain | DoS risks, dangling CNAMEs & missing DMARC/SPF (Art. 9), CISA KEV ransomware chains & exposed backup/RDP/SMB ports (Art. 11), third-party appliances like Citrix/Fortinet/Cisco/F5 (Art. 28) |
+| **NYDFS 23 NYCRR Part 500** | Banking cybersecurity baseline | Exposed RDP/SSH/VPN remote access lacking MFA verification (Sec 500.12), unencrypted HTTP/FTP/Telnet (Sec 500.15), anti-spoofing DMARC/SPF governance (Sec 500.16) |
+| **GLBA Safeguards Rule** | Consumer financial privacy | Information disclosure & dangling CNAME subdomain takeover risks exposing PII |
 | **OWASP API Top 10** | Open Banking & mobile API security | Unauthenticated API exposure (API1:2023) and SSRF-vulnerable web frameworks (API7:2023) |
 
 ---
@@ -97,31 +98,39 @@ ollama pull llama3.1
 ```powershell
 streamlit run app.py
 ```
-Open `http://localhost:8501`, select an authorized target (e.g., `scanme.nmap.org`), and watch all 5 agents stream live results before exporting your Executive PDF or Markdown report.
+Open `http://localhost:8501`, select an authorized target (e.g., `scanme.nmap.org`), and inspect live agent progress, Risk Score/Grade, Altair charts, Email/DNS posture, scan history, and **PDF / Markdown / CSV / JSON** exports.
 
-### 4. Headless CLI Execution
+### 4. Headless CLI & Programmatic Batch Usage
+Run a single target from the CLI (writes `.md`, `.pdf`, and a history `.json` snapshot):
 ```powershell
 python -m agents.graph scanme.nmap.org
 ```
-Generated reports are automatically saved in the `reports/` directory (sample outputs for `scanme.nmap.org` are included in `reports/scanme.nmap.org_bfsi_report.md` and `reports/scanme.nmap.org_bfsi_report.pdf`).
+Import `run_finrecon_swarm` directly in a batch scanner across multiple authorized targets:
+```python
+from agents.graph import run_finrecon_swarm
+
+for domain in ["scanme.nmap.org", "example.com"]:
+    state = run_finrecon_swarm(domain, save_artifacts=True, save_history=True)
+    print(domain, state["risk_metrics"]["risk_score"], state["risk_metrics"]["risk_grade"], state["snapshot_path"])
+```
+Sample outputs for `scanme.nmap.org` are included in `reports/scanme.nmap.org_bfsi_report.md` and `reports/scanme.nmap.org_bfsi_report.pdf`.
 
 ---
 
-## Automated Testing & Failover Verification
+## Automated Testing & CI
 
-Run the built-in 6-test verification suite to validate passive tools, compliance KB integrity, CISA KEV + NVD enrichment, PDF table sanitization, and **live Groq-to-Ollama failover**:
+Tests are split into an offline mocked unit suite (also executed automatically via `.github/workflows/ci.yml`) and a live integration suite:
 
 ```powershell
-python tests\test_suite.py
-```
+# Fast offline mocked unit tests (14 checks: validation, DNS/DoH, SPF/DMARC/CAA, dangling CNAME, EPSS chunking, Risk Score, failover, PDF, history)
+python -m unittest tests.test_unit -v
 
-Covered test cases:
-1. `test_01_compliance_kb_integrity` ? Verifies all 5 BFSI regulatory frameworks in `bfsi_compliance_kb.md`.
-2. `test_02_passive_dns_and_asn` ? Validates resilient 3-tier DNS resolution and ASN ownership lookup.
-3. `test_03_passive_internetdb_bfsi_alerts` ? Confirms Shodan InternetDB telemetry and NYDFS port alert triggers.
-4. `test_04_cisa_kev_and_nvd_enrichment` ? Verifies live CISA KEV, DORA Art. 11 ransomware, and PCI-DSS 6.3 (>30d) tagging.
-5. `test_05_groq_to_ollama_local_failover` ? Simulates Groq key/quota failure and proves seamless failover to local Ollama `llama3.1`.
-6. `test_06_pdf_exporter_sanitization` ? Validates A4 PDF binary output, wide-table scaling, and Unicode/HTML sanitization.
+# Live integration tests against scanme.nmap.org and local Ollama failover
+python -m unittest tests.test_integration -v
+
+# Full discovery suite
+python -m unittest discover -s tests -v
+```
 
 ---
 
@@ -129,23 +138,31 @@ Covered test cases:
 
 ```text
 finrecon-swarm/
-├── app.py                     # Streamlit Command Center (live streaming UI + PDF/MD export)
-├── state_schema.py            # Shared LangGraph AgentState TypedDict schema
-├── llm_factory.py             # Groq primary + local Ollama failover engine (with JSON Mode)
+├── app.py                     # Streamlit Command Center (Risk Score, Altair charts, history, PDF/MD/CSV/JSON)
+├── state_schema.py            # Pydantic v2 models & LangGraph AgentState TypedDict schema
+├── llm_factory.py             # Groq 120b -> Cloud Fast-Tier Fallback (20b) -> local Ollama failover engine
 ├── bfsi_compliance_kb.md      # Authoritative PCI-DSS v4.0, DORA, NYDFS, GLBA, OWASP API KB
 ├── report_template.md         # Executive BFSI report structure template
+├── requirements.txt           # Cleaned project dependencies
 ├── .env.example               # Environment variable template (safe for version control)
+├── .github/workflows/ci.yml   # GitHub Actions syntax & offline unit test CI
 ├── agents/
-│   ├── nodes.py               # All 5 LangGraph agent node implementations
-│   └── graph.py               # Stateful LangGraph DAG compiler & streaming runner
+│   ├── nodes.py               # Deterministic Policy Router, OSINT, Infra, Compliance Guardrail, Report nodes
+│   └── graph.py               # Stateful LangGraph DAG compiler, CLI & programmatic batch runner
 ├── tools/
-│   ├── osint_tools.py         # Passive crt.sh scraper, 3-tier DNS/DoH, ASN failover
-│   ├── infra_tools.py         # Shodan InternetDB profiler + BFSI port/vendor risk engine
-│   ├── vuln_tools.py          # CISA KEV + NVD API 2.0 + OSV.dev prioritization engine
+│   ├── http_client.py         # Thread-local requests.Session with exponential retry/backoff
+│   ├── osint_tools.py         # Passive crt.sh, concurrent 3-tier DNS/DoH, SPF/DMARC/CAA, dangling CNAME, ASN
+│   ├── infra_tools.py         # Concurrent Shodan InternetDB profiler + BFSI port/vendor risk engine
+│   ├── vuln_tools.py          # CISA KEV + FIRST.org EPSS (chunked) + NVD API 2.0 + OSV.dev engine
 │   └── agent_tools.py         # LangChain @tool wrappers
 ├── utils/
-│   └── pdf_exporter.py        # Styled A4 executive PDF report generator (fpdf2)
+│   ├── validation.py          # RFC domain & IPv4 validation/normalization
+│   ├── risk_scoring.py        # Deterministic 0-100 Risk Score, A-F Grade & framework counts
+│   ├── pdf_exporter.py        # Styled A4 executive PDF generator with KPI strip & severity colors
+│   ├── history.py             # JSON scan snapshot persistence & loader (reports/history/)
+│   └── logging_config.py      # Structured, secret-safe logger
 ├── tests/
-│   └── test_suite.py          # Automated unit, compliance, PDF, and Ollama failover tests
-└── reports/                   # Generated Markdown and Executive PDF sample reports
+│   ├── test_unit.py           # Offline mocked unit tests
+│   └── test_integration.py    # Live sandbox & local Ollama failover verification tests
+└── reports/                   # Curated sample reports (scanme.nmap.org); history snapshots gitignored
 ```

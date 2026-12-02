@@ -1,0 +1,388 @@
+# tests/test_unit.py
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+import dns.resolver
+from langchain_core.messages import HumanMessage, SystemMessage
+
+from agents.nodes import _reconcile_findings, sanitize_report_markdown, supervisor_node
+import llm_factory
+from state_schema import normalize_findings_list
+from tools.agent_tools import load_bfsi_compliance_kb
+from tools.infra_tools import profile_ip_internetdb, profile_multiple_ips
+from tools.osint_tools import (
+    check_dangling_cnames,
+    inspect_email_dns_posture,
+    resolve_subdomains_to_ips,
+)
+import tools.vuln_tools as vuln_tools
+from utils.history import list_scan_snapshots, load_scan_snapshot, save_scan_snapshot
+from utils.pdf_exporter import markdown_to_pdf_bytes
+from utils.risk_scoring import compute_bfsi_risk_metrics
+from utils.validation import is_valid_ipv4, is_valid_target_domain, sanitize_target_domain
+
+
+class TestValidationAndSchemas(unittest.TestCase):
+    def test_domain_sanitization_and_rejection(self):
+        self.assertEqual(
+            sanitize_target_domain("HTTPS://ScanMe.Nmap.Org:443/path?x=1."),
+            "scanme.nmap.org",
+        )
+        for bad in ("", "   ", "45.33.32.156", "localhost", "intranet.local", "not_a_domain"):
+            ok, msg = is_valid_target_domain(bad)
+            self.assertFalse(ok, f"Expected '{bad}' to be rejected, got {msg}")
+        self.assertTrue(is_valid_ipv4("45.33.32.156"))
+        self.assertFalse(is_valid_ipv4("0.0.0.0"))
+        self.assertFalse(is_valid_ipv4("not-an-ip"))
+
+    def test_pydantic_finding_normalization(self):
+        raw = [
+            {
+                "finding_id": "CVE-2021-40438",
+                "base_cvss": 9.0,
+                "adjusted_severity": "crit",
+                "violated_controls": "PCI-DSS Req 6.3, DORA Art. 11",
+            },
+            "invalid-non-dict",
+        ]
+        normalized = normalize_findings_list(raw)
+        self.assertEqual(len(normalized), 1)
+        self.assertEqual(normalized[0]["adjusted_severity"], "CRITICAL")
+        self.assertEqual(normalized[0]["base_cvss"], "9.0")
+        self.assertEqual(normalized[0]["violated_controls"], ["PCI-DSS Req 6.3", "DORA Art. 11"])
+
+
+class TestComplianceKBAndRouter(unittest.TestCase):
+    def test_compliance_kb_integrity(self):
+        kb = load_bfsi_compliance_kb.invoke({})
+        for marker in ("PCI-DSS", "DORA", "NYDFS", "GLBA", "OWASP API", "EPSS", "DMARC"):
+            self.assertIn(marker, kb)
+
+    def test_deterministic_supervisor_routing(self):
+        s0 = {"target_domain": "scanme.nmap.org", "execution_log": []}
+        self.assertEqual(supervisor_node(s0)["next_node"], "osint_agent")
+
+        s1 = {
+            "target_domain": "scanme.nmap.org",
+            "resolved_ips": ["45.33.32.156"],
+            "execution_log": ["[OSINT] done"],
+        }
+        self.assertEqual(supervisor_node(s1)["next_node"], "infra_agent")
+
+        s2 = {
+            "target_domain": "scanme.nmap.org",
+            "resolved_ips": ["45.33.32.156"],
+            "infrastructure_map": {"45.33.32.156": {"ports": [22]}},
+            "execution_log": ["[OSINT] done", "[INFRA] done"],
+        }
+        self.assertEqual(supervisor_node(s2)["next_node"], "vuln_agent")
+
+        s3 = {
+            "target_domain": "scanme.nmap.org",
+            "resolved_ips": ["45.33.32.156"],
+            "infrastructure_map": {"45.33.32.156": {"ports": [22]}},
+            "execution_log": ["[OSINT] done", "[INFRA] done", "[VULN] done"],
+        }
+        self.assertEqual(supervisor_node(s3)["next_node"], "report_agent")
+
+
+class TestPassiveOsintAndInfra(unittest.TestCase):
+    @patch("tools.osint_tools._resolve_via_doh", return_value=(["93.184.216.34"], 0))
+    @patch("tools.osint_tools.socket.getaddrinfo", side_effect=OSError("blocked"))
+    @patch("tools.osint_tools.dns.resolver.Resolver.resolve", side_effect=dns.resolver.Timeout())
+    def test_dns_doh_fallback(self, _mock_dns, _mock_sock, _mock_doh):
+        res = resolve_subdomains_to_ips(["example.com", "api.example.com"])
+        self.assertEqual(res["unique_ips"], ["93.184.216.34"])
+        self.assertEqual(res["errors"], [])
+
+    @patch("tools.osint_tools._query_dns_records")
+    def test_email_dns_posture_gaps(self, mock_query):
+        def side_effect(name, rtype):
+            if rtype == "MX":
+                return (["10 mail.bank.test"], False)
+            if rtype == "TXT" and not name.startswith("_dmarc."):
+                return (["v=spf1 include:_spf.bank.test ~all"], False)
+            if rtype == "TXT" and name.startswith("_dmarc."):
+                return ([], True)
+            if rtype == "CAA":
+                return ([], False)
+            return ([], False)
+
+        mock_query.side_effect = side_effect
+        posture = inspect_email_dns_posture("bank.test")
+        self.assertFalse(posture["dmarc_present"])
+        self.assertEqual(posture["spf_policy"], "softfail (~all)")
+        self.assertFalse(posture["caa_present"])
+        self.assertEqual(len(posture["issues"]), 3)
+
+    @patch("tools.osint_tools._query_dns_records")
+    def test_dangling_cname_detection(self, mock_query):
+        def side_effect(name, rtype):
+            if name == "old.bank.test" and rtype == "CNAME":
+                return (["retired-app.cloud.invalid"], False)
+            if name == "retired-app.cloud.invalid" and rtype in ("A", "AAAA"):
+                return ([], True)  # NXDOMAIN
+            if name == "live.bank.test" and rtype == "CNAME":
+                return (["active.cdn.net"], False)
+            if name == "active.cdn.net" and rtype == "A":
+                return (["1.2.3.4"], False)
+            return ([], False)
+
+        mock_query.side_effect = side_effect
+        cnames = check_dangling_cnames(["old.bank.test", "live.bank.test"])
+        self.assertEqual(len(cnames), 1)
+        self.assertEqual(cnames[0]["subdomain"], "old.bank.test")
+        self.assertEqual(cnames[0]["cname_target"], "retired-app.cloud.invalid")
+
+    @patch("tools.infra_tools.get_http_session")
+    def test_internetdb_alerts_and_supply_chain(self, mock_get_sess):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {
+            "ports": [22, 443, 5432],
+            "cpes": ["cpe:2.3:o:fortinet:fortios:7.0:*:*:*:*:*:*:*"],
+            "vulns": ["CVE-2021-40438"],
+            "hostnames": ["vpn.bank.test"],
+            "tags": [],
+        }
+        mock_sess = MagicMock()
+        mock_sess.get.return_value = mock_resp
+        mock_get_sess.return_value = mock_sess
+
+        multi = profile_multiple_ips(["45.33.32.156"])
+        info = multi["45.33.32.156"]
+        self.assertEqual(info["status"], "Success")
+        self.assertTrue(any("5432" in a for a in info["bfsi_port_alerts"]))
+        self.assertEqual(len(info["supply_chain_cpes"]), 1)
+
+
+class TestVulnEnrichmentAndScoring(unittest.TestCase):
+    def setUp(self):
+        vuln_tools._KEV_CACHE = None
+
+    def test_epss_chunking_over_130_cves(self):
+        cves = [f"CVE-2024-{10000 + i}" for i in range(135)]
+        chunks = vuln_tools._chunk_cves_for_epss(cves)
+        self.assertGreaterEqual(len(chunks), 3)
+        for chunk in chunks:
+            self.assertLessEqual(len(chunk), 50)
+            self.assertLess(len(",".join(chunk)), 1650)
+
+    @patch("tools.vuln_tools.time.sleep", return_value=None)
+    @patch("tools.vuln_tools.get_http_session")
+    def test_kev_epss_and_nvd_to_osv_fallback(self, mock_get_sess, _mock_sleep):
+        def fake_get(url, params=None, timeout=10):
+            resp = MagicMock()
+            if "known_exploited_vulnerabilities" in url:
+                resp.status_code = 200
+                resp.json.return_value = {
+                    "vulnerabilities": [
+                        {
+                            "cveID": "CVE-2021-40438",
+                            "vendorProject": "Apache",
+                            "product": "HTTP Server",
+                            "knownRansomwareCampaignUse": "Known",
+                        }
+                    ]
+                }
+                return resp
+            if "api.first.org" in url:
+                resp.status_code = 200
+                resp.json.return_value = {
+                    "data": [
+                        {"cve": "CVE-2021-40438", "epss": "0.9712", "percentile": "0.999"},
+                        {"cve": "CVE-2024-99999", "epss": "0.6200", "percentile": "0.980"},
+                    ]
+                }
+                return resp
+            if "services.nvd.nist.gov" in url:
+                resp.status_code = 429  # force OSV fallback
+                return resp
+            if "api.osv.dev" in url:
+                resp.status_code = 200
+                resp.json.return_value = {
+                    "published": "2021-09-16T00:00:00Z",
+                    "summary": "Apache mod_proxy SSRF",
+                }
+                return resp
+            resp.status_code = 404
+            return resp
+
+        mock_sess = MagicMock()
+        mock_sess.get.side_effect = fake_get
+        mock_get_sess.return_value = mock_sess
+
+        res = vuln_tools.prioritize_and_enrich_cves(
+            ["CVE-2024-99999", "CVE-2021-40438"], max_enrich=2
+        )
+        self.assertEqual(res["cisa_kev_matches_total"], 1)
+        self.assertEqual(res["high_epss_count"], 2)
+        first = res["enriched_top_cves"][0]
+        self.assertEqual(first["cve_id"], "CVE-2021-40438")
+        self.assertEqual(first["source"], "OSV.dev (Fallback)")
+        self.assertAlmostEqual(first["epss_score"], 0.9712)
+        self.assertTrue(first["older_than_30_days_pci_6_3"])
+
+    def test_deterministic_risk_score_and_reconciliation(self):
+        infra = {
+            "45.33.32.156": {
+                "ports": [22, 80],
+                "bfsi_port_alerts": ["Port 22: SSH", "Port 80: HTTP"],
+                "supply_chain_cpes": [],
+                "vulns": ["CVE-2021-40438"],
+            }
+        }
+        enriched = [
+            {
+                "cve_id": "CVE-2021-40438",
+                "cvss_score": "9.0",
+                "severity": "CRITICAL",
+                "in_cisa_kev": True,
+                "known_ransomware_dora_11": True,
+                "epss_score": 0.97,
+                "epss_percentile": 99.9,
+                "description": "Apache SSRF",
+            }
+        ]
+        email_posture = {"dmarc_present": False, "dmarc_policy": "missing", "spf_policy": "missing", "issues": ["Missing DMARC"]}
+        dangling = [{"subdomain": "old.scanme.nmap.org", "cname_target": "dead.example", "reason": "NXDOMAIN"}]
+
+        # Simulate LLM omitting everything except 1 item
+        reconciled = _reconcile_findings(
+            llm_findings=[{"finding_id": "CVE-2021-40438", "adjusted_severity": "LOW"}],
+            target_domain="scanme.nmap.org",
+            infra_map=infra,
+            enriched_cves=enriched,
+            expired_certificates=[],
+            email_dns_posture=email_posture,
+            dangling_cnames=dangling,
+        )
+        ids = {f["finding_id"] for f in reconciled}
+        self.assertIn("CVE-2021-40438", ids)
+        self.assertIn("PORT-22", ids)
+        self.assertIn("PORT-80", ids)
+        self.assertIn("DNS-EMAIL-TRUST", ids)
+        # Guardrail should elevate KEV CVE back to CRITICAL
+        kev_item = next(f for f in reconciled if f["finding_id"] == "CVE-2021-40438")
+        self.assertEqual(kev_item["adjusted_severity"], "CRITICAL")
+
+        metrics = compute_bfsi_risk_metrics(infra, enriched, reconciled, [], email_posture, dangling)
+        self.assertGreaterEqual(metrics["risk_score"], 75)
+        self.assertIn(metrics["risk_grade"], ("D", "F"))
+
+
+class TestFailoverPdfAndHistory(unittest.TestCase):
+    @patch("llm_factory.ChatOllama")
+    @patch("llm_factory.ChatGroq")
+    def test_groq_to_fast_fallback_and_ollama_chain(self, mock_groq_cls, mock_ollama_cls):
+        # Primary 120b fails with 429, secondary 20b fails with timeout -> Ollama succeeds
+        groq_instance = MagicMock()
+        groq_instance.invoke.side_effect = [
+            RuntimeError("Error code: 429 rate_limit_exceeded"),
+            RuntimeError("Timeout"),
+        ]
+        mock_groq_cls.return_value = groq_instance
+
+        ollama_instance = MagicMock()
+        ollama_instance.invoke.return_value = SimpleNamespace(content='{"findings": []}')
+        mock_ollama_cls.return_value = ollama_instance
+
+        msgs = [SystemMessage(content="sys"), HumanMessage(content="usr")]
+        with patch.dict(os.environ, {"GROQ_API_KEY": "gsk_valid_mock_key_123"}):
+            text, provider, warns = llm_factory.invoke_llm_with_failover(
+                msgs, tier="reasoning", json_mode=True
+            )
+
+        self.assertIn("Ollama", provider)
+        self.assertEqual(len(warns), 2)
+        self.assertEqual(text, '{"findings": []}')
+
+    @patch("llm_factory.ChatOllama")
+    @patch("llm_factory.ChatGroq")
+    def test_truncated_response_triggers_failover(self, mock_groq_cls, mock_ollama_cls):
+        groq_instance = MagicMock()
+        groq_instance.invoke.side_effect = [
+            SimpleNamespace(content="# Truncated", response_metadata={"finish_reason": "length"}),
+            SimpleNamespace(content="Too short", response_metadata={"finish_reason": "stop"}),
+        ]
+        mock_groq_cls.return_value = groq_instance
+
+        ollama_instance = MagicMock()
+        ollama_instance.invoke.return_value = SimpleNamespace(
+            content="## 1. Summary\nComplete report content",
+            response_metadata={"done_reason": "stop"},
+        )
+        mock_ollama_cls.return_value = ollama_instance
+
+        msgs = [SystemMessage(content="sys"), HumanMessage(content="usr")]
+        with patch.dict(os.environ, {"GROQ_API_KEY": "gsk_valid_mock_key_123"}):
+            text, provider, warns = llm_factory.invoke_llm_with_failover(
+                msgs, tier="reasoning", validator=lambda s: "## 1." in s and len(s) > 20
+            )
+        self.assertIn("Ollama", provider)
+        self.assertEqual(len(warns), 2)
+        self.assertIn("Complete report content", text)
+
+    def test_markdown_sanitization_and_executive_pdf(self):
+        dirty_md = (
+            "# FinRecon-Swarm Report\n\n"
+            "## 1. Executive Summary\nRisk score\u2014high.\n\n"
+            "| Finding | Asset | Severity | CVSS | EPSS | KEV | Controls | Remediation |\n"
+            "|---|---|---|---|---|---|---|---|\n"
+            "| CVE-2021-40438 | 45.33.32.156 | CRITICAL | 9.0 | 97.1% | YES | PCI-DSS 6.3<br>DORA Art. 11 | "
+            "Patch cpe:2.3:a:apache:http_server:2.4.7:*:*:*:*:*:*:* and https://httpd.apache.org/security/vulnerabilities_24.html |\n"
+        )
+        cleaned = sanitize_report_markdown(dirty_md)
+        self.assertNotIn("<br>", cleaned)
+        self.assertNotIn("\u2014", cleaned)
+
+        metrics = {
+            "risk_score": 82,
+            "risk_grade": "F",
+            "risk_label": "Critical Exposure",
+            "exposed_ports_count": 4,
+            "kev_hits": 1,
+            "severity_counts": {"CRITICAL": 1, "HIGH": 0, "MEDIUM": 0, "LOW": 0},
+        }
+        pdf_bytes = markdown_to_pdf_bytes(
+            cleaned,
+            target_domain="scanme.nmap.org",
+            risk_metrics=metrics,
+            target_asn="AS63949 (Akamai/Linode)",
+            subdomains_count=1,
+            resolved_ips_count=1,
+        )
+        self.assertTrue(pdf_bytes.startswith(b"%PDF-"))
+        self.assertGreater(len(pdf_bytes), 2000)
+
+    def test_scan_history_roundtrip(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            hist_dir = Path(tmpdir)
+            sample_state = {
+                "target_domain": "scanme.nmap.org",
+                "target_asn": "AS63949",
+                "risk_metrics": {"risk_score": 80, "risk_grade": "F"},
+                "final_markdown_report": "# Report",
+            }
+            saved = save_scan_snapshot(sample_state, history_dir=hist_dir)
+            self.assertTrue(saved.exists())
+
+            listed = list_scan_snapshots(history_dir=hist_dir)
+            self.assertEqual(len(listed), 1)
+            self.assertEqual(listed[0]["target_domain"], "scanme.nmap.org")
+
+            loaded = load_scan_snapshot(saved)
+            self.assertEqual(loaded["risk_metrics"]["risk_grade"], "F")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

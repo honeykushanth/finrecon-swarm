@@ -1,9 +1,11 @@
-﻿langchain-groq
+langchain-groq
 langgraph
+langchain-ollama
+pydantic
 requests
-python-nmap
 dnspython
 streamlit
+pandas
+altair
 python-dotenv
-langchain-ollama
 fpdf2

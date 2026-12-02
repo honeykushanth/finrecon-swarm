@@ -1,17 +1,21 @@
-﻿# BFSI Agentic Cyber Framework: Autonomous Risk Report
+# FinRecon-Swarm: Autonomous BFSI Risk Report
 **Target Entity:** {{target_domain}}
-**Date:** {{current_date}}
+**Assessment Date:** {{current_date}}
+**Deterministic Risk Score:** {{risk_score}}/100 (Grade {{risk_grade}} - {{risk_label}})
 
 ---
 
 ## 1. Executive Summary
-*(The LLM will generate a 1-paragraph high-level summary of the critical regulatory exposure found.)*
+*(Provide a concise CISO-level summary citing exact External Risk Score/Grade, CISA KEV count, EPSS exposure, critical perimeter alerts, and passive email/DNS trust posture.)*
 
-## 2. Financial Asset Inventory
-*(The LLM will list the discovered subdomains and resolved IPs from the state dictionary.)*
+## 2. Financial Asset & Email/DNS Trust Inventory
+*(Present a Markdown table of discovered subdomains and resolved IPs, plus a compact passive Email & DNS Security Posture summary covering SPF, DMARC, MX, CAA, expired certificates, and any dangling CNAME records.)*
 
 ## 3. Exposed Attack Surface
-*(The LLM will create a matrix of the internet-facing infrastructure and running services discovered by the Infrastructure Profiler.)*
+*(Present a Markdown table of internet-facing IPs, hostnames, open ports, CPEs, and BFSI regulatory port/vendor alerts discovered passively via Shodan InternetDB.)*
 
-## 4. Compliance Risk Register (PCI-DSS & DORA)
-*(The LLM will map the discovered CVEs against the fsi_compliance_kb.md logic, outlining exact regulatory violations.)*
+## 4. Compliance Risk Register (PCI-DSS, DORA, NYDFS, GLBA & OWASP API)
+*(Map all findings from `compliance_risk_register` grounded in `bfsi_compliance_kb.md`, showing Finding ID, Asset, Severity, CVSS, EPSS %, CISA KEV, Violated Controls, and Remediation.)*
+
+## 5. Strategic Remediation Roadmap (30/60/90-Day)
+*(Provide a prioritized 0-30, 31-60, and 61-90 day remediation table with concrete technical actions and measurable verification criteria.)*

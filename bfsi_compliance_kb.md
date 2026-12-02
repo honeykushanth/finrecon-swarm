@@ -1,62 +1,65 @@
-# NewZealand Project: BFSI Compliance & Risk Mapping Knowledge Base
+# FinRecon-Swarm: BFSI Compliance & Risk Mapping Knowledge Base
 
 ## LLM Evaluation Instructions
-You are an expert BFSI Vulnerability & Compliance Analyst. Cross-reference all incoming technical vulnerabilities (CVEs, open ports, exposed services) against the following regulatory frameworks. When a trigger condition is met, tag the vulnerability with the corresponding Regulatory Control and apply the required Severity Modifier in the final report.
+You are an expert BFSI Vulnerability & Compliance Analyst. Cross-reference all incoming technical findings (CVEs, EPSS scores, open ports, exposed services, expired certificates, email/DNS trust posture, and dangling CNAMEs) against the following regulatory frameworks. When a trigger condition is met, tag the finding with the corresponding Regulatory Control and apply the required Severity Modifier.
 
 ---
 
 ## 1. PCI-DSS v4.0 (Payment Card Industry Data Security Standard)
 **Scope:** Any infrastructure handling, transmitting, or adjacent to credit card data or payment gateways.
 
-*   **Requirement 2.2: System Configuration Defaults**
-    *   *Trigger:* Discovery of default credentials, default vendor banners, unauthenticated administrative portals, or default installations (e.g., Apache default pages) on exposed infrastructure.
-    *   *Severity Modifier:* Elevate to **HIGH**.
-*   **Requirement 4.2: Protection of Data in Transit**
-    *   *Trigger:* Discovery of SSL/TLS vulnerabilities (e.g., Heartbleed, POODLE, SWEET32), expired SSL certificates, untrusted self-signed certificates, or weak cipher suites (e.g., RC4, DES) on subdomains containing `pay`, `secure`, `checkout`, or `api`.
-    *   *Severity Modifier:* Elevate to **CRITICAL**.
-*   **Requirement 6.3: Security Vulnerability Identification**
-    *   *Trigger:* Any CVE published more than 30 days ago found on internet-facing assets.
-    *   *Severity Modifier:* Standard CVSS score applies.
-*   **Requirement 11.2: External Network Vulnerability Scans**
-    *   *Trigger:* Discovery of exposed internal databases (e.g., MongoDB, Redis, PostgreSQL, MySQL) accessible from the public internet without network segmentation.
-    *   *Severity Modifier:* Elevate to **CRITICAL**.
+* **Requirement 2.2: System Configuration Defaults**
+  * *Trigger:* Discovery of default credentials, default vendor banners, unauthenticated administrative portals, or default installations on exposed infrastructure.
+  * *Severity Modifier:* Elevate to **HIGH**.
+* **Requirement 4.2: Protection of Data in Transit & Certificate Governance**
+  * *Trigger:* Discovery of SSL/TLS vulnerabilities, expired SSL certificates, untrusted self-signed certificates, weak cipher suites, or missing DNS CAA certificate issuance controls on financial domains or subdomains (`pay`, `secure`, `checkout`, `api`).
+  * *Severity Modifier:* Elevate expired/vulnerable TLS on payment endpoints to **CRITICAL**; missing DNS CAA to **MEDIUM**.
+* **Requirement 6.3: Security Vulnerability Identification & Prioritization**
+  * *Trigger:* Any CVE published more than 30 days ago found on internet-facing assets, or CVEs with high exploitation probability (FIRST.org EPSS >= 50%).
+  * *Severity Modifier:* Elevate EPSS >= 50% to **HIGH** (or **CRITICAL** if CVSS >= 7.0 or in CISA KEV); otherwise standard CVSS applies.
+* **Requirement 11.2: External Network Vulnerability Scans**
+  * *Trigger:* Discovery of exposed internal databases (e.g., MongoDB 27017, Redis 6379, PostgreSQL 5432, MySQL 3306, MSSQL 1433) accessible from the public internet without network segmentation.
+  * *Severity Modifier:* Elevate to **CRITICAL**.
 
 ## 2. DORA (Digital Operational Resilience Act - EU)
 **Scope:** Protection against systemic banking failures, third-party vendor risks, and widespread outages.
 
-*   **Article 9: Protection and Prevention**
-    *   *Trigger:* Vulnerabilities related to resource exhaustion, memory leaks, or Denial of Service (DoS/DDoS) that could take a financial portal offline.
-    *   *Severity Modifier:* Elevate to **HIGH**.
-*   **Article 11: Response and Recovery**
-    *   *Trigger:* Exposed backup servers (e.g., open Rsync ports 873, exposed FTP/SFTP with backup extensions), or vulnerabilities with known ransomware exploitation chains (e.g., SMB/RDP flaws like BlueKeep, EternalBlue).
-    *   *Severity Modifier:* Elevate to **CRITICAL**.
-*   **Article 28: ICT Third-Party Risk Management**
-    *   *Trigger:* Vulnerabilities discovered in third-party enterprise vendor appliances (e.g., Citrix Gateways, Fortinet/Pulse Secure VPNs, Cisco ASA routers, F5 BIG-IP).
-    *   *Severity Modifier:* Tag as **SUPPLY CHAIN RISK**.
+* **Article 9: Protection and Prevention**
+  * *Trigger:* Vulnerabilities related to resource exhaustion, DoS/DDoS, dangling CNAME subdomain takeover indicators, or missing anti-spoofing domain controls (DMARC/SPF) enabling customer phishing or brand impersonation.
+  * *Severity Modifier:* Elevate DoS/dangling CNAME/missing DMARC to **HIGH** (or **CRITICAL** for auth/pay/api subdomain takeover).
+* **Article 11: Response and Recovery**
+  * *Trigger:* Exposed backup servers (e.g., Rsync port 873, exposed FTP), SMB/RDP exposure (ports 445/3389), or CISA KEV vulnerabilities with known ransomware exploitation chains.
+  * *Severity Modifier:* Elevate to **CRITICAL**.
+* **Article 28: ICT Third-Party Risk Management**
+  * *Trigger:* Exposure or vulnerabilities in third-party enterprise vendor appliances (e.g., Citrix Gateways, Fortinet/Pulse Secure VPNs, Cisco ASA, F5 BIG-IP, Palo Alto, Ivanti).
+  * *Severity Modifier:* Tag as **HIGH** (Supply Chain Risk), or **CRITICAL** if paired with a CISA KEV CVE.
 
 ## 3. NYDFS 23 NYCRR Part 500 (New York Department of Financial Services)
-**Scope:** Baseline cybersecurity requirements for financial services companies.
+**Scope:** Baseline cybersecurity requirements for financial services institutions.
 
-*   **Section 500.12: Multi-Factor Authentication (MFA)**
-    *   *Trigger:* Exposed Remote Desktop Protocol (RDP - Port 3389), Secure Shell (SSH - Port 22), or enterprise VPN portals lacking explicit MFA enforcement indicators.
-    *   *Severity Modifier:* Elevate to **CRITICAL**.
-*   **Section 500.15: Encryption of Nonpublic Information (NPI)**
-    *   *Trigger:* Data transmission over unencrypted plaintext protocols (e.g., HTTP over Port 80 without redirection, Telnet Port 23, FTP Port 21) exposing potential login forms or APIs.
-    *   *Severity Modifier:* Elevate to **HIGH**.
+* **Section 500.12: Multi-Factor Authentication (MFA)**
+  * *Trigger:* Exposed Remote Desktop Protocol (RDP - Port 3389), Secure Shell (SSH - Port 22), or enterprise VPN portals lacking explicit MFA enforcement indicators.
+  * *Severity Modifier:* Elevate to **CRITICAL**.
+* **Section 500.15: Encryption of Nonpublic Information (NPI)**
+  * *Trigger:* Data transmission over unencrypted plaintext protocols (e.g., HTTP Port 80 without strict HTTPS redirect, Telnet Port 23, FTP Port 21).
+  * *Severity Modifier:* Elevate to **HIGH**.
+* **Section 500.16 / Anti-Spoofing Governance:**
+  * *Trigger:* Missing or monitor-only DMARC (`p=none`) or missing/permissive SPF (`+all`, `~all`) exposing financial domains to business email compromise and customer phishing.
+  * *Severity Modifier:* Elevate missing DMARC/SPF to **HIGH**; weak policy (`p=none` / `~all`) to **MEDIUM**.
 
 ## 4. GLBA (Gramm-Leach-Bliley Act - Safeguards Rule)
 **Scope:** US financial institutions protecting consumer financial privacy.
 
-*   **Access Controls & Authentication**
-    *   *Trigger:* Information disclosure vulnerabilities (e.g., exposed `.git` directories, `.env` files, open directory listings) that could leak consumer PII or backend credentials.
-    *   *Severity Modifier:* Elevate to **HIGH**.
+* **Access Controls & Information Protection**
+  * *Trigger:* Information disclosure vulnerabilities, dangling CNAME subdomain takeover vectors, or misconfigured public services that could leak consumer PII or credentials.
+  * *Severity Modifier:* Elevate to **HIGH**.
 
 ## 5. Open Banking & API Risk (OWASP API Top 10)
-**Scope:** Financial APIs facilitating open banking data exchanges (e.g., Plaid integrations, mobile banking APIs).
+**Scope:** Financial APIs facilitating open banking data exchanges and mobile banking APIs.
 
-*   **API1:2023 - Broken Object Level Authorization (BOLA)**
-    *   *Trigger:* Unauthenticated API endpoints exposing excessive data blocks or lacking rate-limiting (HTTP 429 absence) discovered during passive enumeration.
-    *   *Severity Modifier:* Elevate to **HIGH**.
-*   **API7:2023 - Server Side Request Forgery (SSRF)**
-    *   *Trigger:* Outdated web-application frameworks vulnerable to SSRF, allowing external actors to pivot into the internal banking network.
-    *   *Severity Modifier:* Elevate to **CRITICAL**.
+* **API1:2023 - Broken Object Level Authorization (BOLA)**
+  * *Trigger:* Exposed API endpoints or unauthenticated services discovered during passive enumeration.
+  * *Severity Modifier:* Elevate to **HIGH**.
+* **API7:2023 - Server Side Request Forgery (SSRF)**
+  * *Trigger:* Outdated web-application frameworks vulnerable to SSRF (e.g., Apache `mod_proxy` flaws like CVE-2021-40438), allowing external actors to pivot into internal banking networks.
+  * *Severity Modifier:* Elevate to **CRITICAL**.
