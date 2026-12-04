@@ -14,7 +14,7 @@
 ## 3. Exposed Attack Surface
 *(Present a Markdown table of internet-facing IPs, hostnames, open ports, CPEs, and BFSI regulatory port/vendor alerts discovered passively via Shodan InternetDB.)*
 
-## 4. Compliance Risk Register (PCI-DSS, DORA, NYDFS, GLBA & OWASP API)
+## 4. Compliance Risk Register (PCI-DSS, DORA, NYDFS, GLBA, OWASP API & RBI 2026)
 *(Map all findings from `compliance_risk_register` grounded in `bfsi_compliance_kb.md`, showing Finding ID, Asset, Severity, CVSS, EPSS %, CISA KEV, Violated Controls, and Remediation.)*
 
 ## 5. Strategic Remediation Roadmap (30/60/90-Day)

@@ -14,6 +14,7 @@ if str(ROOT_DIR) not in sys.path:
 import dns.resolver
 from langchain_core.messages import HumanMessage, SystemMessage
 
+import batch_runner
 from agents.nodes import _reconcile_findings, sanitize_report_markdown, supervisor_node
 import llm_factory
 from state_schema import normalize_findings_list
@@ -64,7 +65,11 @@ class TestValidationAndSchemas(unittest.TestCase):
 class TestComplianceKBAndRouter(unittest.TestCase):
     def test_compliance_kb_integrity(self):
         kb = load_bfsi_compliance_kb.invoke({})
-        for marker in ("PCI-DSS", "DORA", "NYDFS", "GLBA", "OWASP API", "EPSS", "DMARC"):
+        for marker in (
+            "PCI-DSS", "DORA", "NYDFS", "GLBA", "OWASP API",
+            "EPSS", "DMARC", "RBI/DoS/2026-27/410", "CERT-In",
+            "Para 49", "Para 98", "Para 126", "Para 140",
+        ):
             self.assertIn(marker, kb)
 
     def test_deterministic_supervisor_routing(self):
@@ -278,6 +283,7 @@ class TestVulnEnrichmentAndScoring(unittest.TestCase):
         metrics = compute_bfsi_risk_metrics(infra, enriched, reconciled, [], email_posture, dangling)
         self.assertGreaterEqual(metrics["risk_score"], 75)
         self.assertIn(metrics["risk_grade"], ("D", "F"))
+        self.assertGreater(metrics["framework_counts"].get("RBI 2026 & CERT-In", 0), 0)
 
 
 class TestFailoverPdfAndHistory(unittest.TestCase):
@@ -382,6 +388,77 @@ class TestFailoverPdfAndHistory(unittest.TestCase):
 
             loaded = load_scan_snapshot(saved)
             self.assertEqual(loaded["risk_metrics"]["risk_grade"], "F")
+
+
+class TestBatchRunnerAndTargets(unittest.TestCase):
+    def test_indian_bfsi_targets_csv_valid_and_balanced(self):
+        csv_path = ROOT_DIR / "targets_bfsi_india.csv"
+        self.assertTrue(csv_path.exists())
+        targets = batch_runner.load_targets_csv(csv_path)
+        self.assertGreaterEqual(len(targets), 20)
+        categories = {t["category"] for t in targets}
+        self.assertEqual(len(categories), 4)
+        for t in targets:
+            ok, _ = is_valid_target_domain(t["domain"])
+            self.assertTrue(ok, f"Invalid target domain in CSV: {t}")
+
+    @patch("batch_runner.run_finrecon_swarm")
+    def test_batch_runner_resume_and_aggregation(self, mock_run_swarm):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            csv_file = tmp / "targets.csv"
+            csv_file.write_text(
+                "bank_name,domain,category\n"
+                "Bank One,bankone.test,Public Sector Bank\n"
+                "Bank Two,banktwo.test,Private Sector Bank\n",
+                encoding="utf-8",
+            )
+            out_dir = tmp / "batch"
+            out_dir.mkdir()
+            # Pre-seed Bank One snapshot so --resume skips it
+            (out_dir / "bankone.test_snapshot.json").write_text(
+                '{"target_domain":"bankone.test","bank_name":"Bank One","category":"Public Sector Bank",'
+                '"risk_metrics":{"risk_score":20,"risk_grade":"B","risk_label":"Guarded Exposure","exposed_ports_count":1,"kev_hits":0,"high_epss_count":0,"severity_counts":{"CRITICAL":0,"HIGH":1}},'
+                '"email_dns_posture":{"dmarc_policy":"reject","spf_policy":"strict (-all)","caa_present":true},'
+                '"cve_findings":[{"violated_controls":["RBI 2026 Para 140"]}]}',
+                encoding="utf-8",
+            )
+
+            mock_run_swarm.return_value = {
+                "target_domain": "banktwo.test",
+                "target_asn": "AS12345",
+                "discovered_subdomains": ["banktwo.test"],
+                "resolved_ips": ["1.2.3.4"],
+                "email_dns_posture": {"dmarc_policy": "missing", "spf_policy": "missing", "caa_present": False},
+                "dangling_cnames": [],
+                "cve_findings": [{"violated_controls": ["RBI 2026 Paras 175-190", "PCI-DSS Req 6.3"]}],
+                "risk_metrics": {
+                    "risk_score": 75,
+                    "risk_grade": "D",
+                    "risk_label": "High Exposure",
+                    "exposed_ports_count": 3,
+                    "kev_hits": 1,
+                    "high_epss_count": 2,
+                    "severity_counts": {"CRITICAL": 1, "HIGH": 2},
+                },
+                "final_markdown_report": "# Bank Two Report\n\n## 1. Executive Summary\nTest.\n",
+                "errors": [],
+            }
+
+            summary = batch_runner.run_batch_benchmark(
+                input_csv=csv_file,
+                output_dir=out_dir,
+                delay_seconds=0.0,
+                resume=True,
+            )
+            self.assertEqual(summary["skipped_resume"], 1)
+            self.assertEqual(summary["completed_now"], 1)
+            self.assertEqual(summary["banks_count"], 2)
+            self.assertEqual(mock_run_swarm.call_count, 1)
+            self.assertTrue((out_dir / "sector_benchmark_summary.csv").exists())
+            self.assertTrue((out_dir / "sector_benchmark_report.md").exists())
+            pdf_bytes = (out_dir / "sector_benchmark_report.pdf").read_bytes()
+            self.assertTrue(pdf_bytes.startswith(b"%PDF-"))
 
 
 if __name__ == "__main__":

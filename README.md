@@ -22,9 +22,10 @@
 * **Zero-Waste Policy Routing & 3-Tier LLM Failover:** `supervisor_node` acts as a **Deterministic Policy Router** (zero wasted LLM calls on state transitions), reserving LLM quota strictly for reasoning nodes (`vuln_agent` and `report_agent`). Primary synthesis uses Groq `openai/gpt-oss-120b` (JSON Mode) with automatic failover to Groq `openai/gpt-oss-20b` (**Cloud Fast-Tier Fallback**) and then local **Ollama (`llama3.1`)** on HTTP 429, timeout, or outage.
 * **Passive Email, DNS Trust & Takeover Checks:** Passively inspects **MX, SPF, DMARC, and CAA** DNS records via the resilient 3-tier resolver (`dnspython` -> OS socket -> Google DoH) and flags dangling `CNAME` records pointing to `NXDOMAIN` targets without sending HTTP requests to target servers.
 * **CISA KEV + FIRST.org EPSS + NVD/OSV Prioritization:** Cross-references CVEs against live **CISA KEV** (ransomware/active exploitation), batch-queries **FIRST.org EPSS** in URL-safe chunks (50 CVEs per batch for hosts with 130+ CVEs) for 30-day exploitation probability (%), and enriches top priority CVEs via **NVD API 2.0** with **OSV.dev** fallback.
-* **Deterministic BFSI Risk Scoring & Compliance Guardrail:** Pydantic v2 schemas (`state_schema.py`) and a deterministic reconciliation pass (`_reconcile_findings`) guarantee no KEV CVE, sensitive port alert, expired certificate, dangling CNAME, or email spoofing gap is ever dropped by an LLM, powering a mathematically grounded **0-100 Risk Score & A-F Grade**.
+* **Deterministic BFSI Risk Scoring & Compliance Guardrail:** Pydantic v2 schemas (`state_schema.py`) and a deterministic reconciliation pass (`_reconcile_findings`) guarantee no KEV CVE, sensitive port alert, expired certificate, dangling CNAME, or email spoofing gap is ever dropped by an LLM, powering a mathematically grounded **0-100 Risk Score & A-F Grade** mapped across **RBI CTRRAF 2026 (`RBI/DoS/2026-27/410`), CERT-In, PCI-DSS v4.0, EU DORA, NYDFS Part 500, GLBA, and OWASP API Top 10**.
+* **20+ Indian Banks Batch Benchmarking:** `batch_runner.py` + `targets_bfsi_india.csv` passively benchmarks 24 Indian banking institutions across Public Sector, Private Sector, Regional Rural Banks (post-2025 "One State, One RRB" `.bank.in` entities), and Small Finance / Payments / Co-op Banks, generating per-bank deliverables plus aggregated CSV/Markdown/PDF sector reports.
 * **Concurrent Network I/O & Resilient Retries:** Uses `ThreadPoolExecutor` concurrency for DNS/DoH resolution and Shodan InternetDB lookups, backed by a thread-local `requests.Session` with exponential retry/backoff.
-* **Executive Streamlit Command Center & Scan History:** Live LangGraph node streaming, Risk Score/Grade card, Altair severity & regulatory framework charts, Email/DNS posture panel, JSON snapshot history (`reports/history/`), and one-click **PDF, Markdown, CSV, and JSON** exports.
+* **Executive Streamlit Command Center & Scan History:** Live LangGraph node streaming, Risk Score/Grade card, Altair severity & regulatory framework charts, Email/DNS posture panel, JSON snapshot history (`reports/history/`), a **Sector Benchmark (Batch)** tab, and one-click **PDF, Markdown, CSV, and JSON** exports.
 
 ---
 
@@ -73,6 +74,7 @@ All vulnerability, perimeter, and DNS/email trust findings are evaluated against
 | **NYDFS 23 NYCRR Part 500** | Banking cybersecurity baseline | Exposed RDP/SSH/VPN remote access lacking MFA verification (Sec 500.12), unencrypted HTTP/FTP/Telnet (Sec 500.15), anti-spoofing DMARC/SPF governance (Sec 500.16) |
 | **GLBA Safeguards Rule** | Consumer financial privacy | Information disclosure & dangling CNAME subdomain takeover risks exposing PII |
 | **OWASP API Top 10** | Open Banking & mobile API security | Unauthenticated API exposure (API1:2023) and SSRF-vulnerable web frameworks (API7:2023) |
+| **RBI CTRRAF 2026 (`DoS/2026-27/410`) & CERT-In** | Indian banking cyber resilience & 6-hr reporting | Legacy subdomains/dangling CNAMEs (Para 49), unpatched KEV/EPSS CVEs (Para 98, Paras 151-155), exposed SSH/RDP (Paras 104/105/110), third-party appliances (Para 126), expired TLS/plaintext/missing CAA (Para 140), missing/weak DMARC/SPF (Paras 175-190) |
 
 ---
 
@@ -100,12 +102,18 @@ streamlit run app.py
 ```
 Open `http://localhost:8501`, select an authorized target (e.g., `scanme.nmap.org`), and inspect live agent progress, Risk Score/Grade, Altair charts, Email/DNS posture, scan history, and **PDF / Markdown / CSV / JSON** exports.
 
-### 4. Headless CLI & Programmatic Batch Usage
+### 4. Headless CLI & 24-Bank Passive Sector Benchmark
 Run a single target from the CLI (writes `.md`, `.pdf`, and a history `.json` snapshot):
 ```powershell
 python -m agents.graph scanme.nmap.org
 ```
-Import `run_finrecon_swarm` directly in a batch scanner across multiple authorized targets:
+Run the strictly passive 24-bank Indian BFSI sector benchmark (supports `--limit`, `--delay`, and `--resume`):
+```powershell
+python batch_runner.py --input targets_bfsi_india.csv --delay 5 --resume
+```
+Outputs per-bank JSON/MD/PDF files plus `sector_benchmark_summary.csv`, `sector_benchmark_report.md`, and `sector_benchmark_report.pdf` inside `reports/batch/` (viewable directly in the Streamlit **Sector Benchmark (Batch)** tab).
+
+Import `run_finrecon_swarm` directly in Python:
 ```python
 from agents.graph import run_finrecon_swarm
 
@@ -138,7 +146,9 @@ python -m unittest discover -s tests -v
 
 ```text
 finrecon-swarm/
-├── app.py                     # Streamlit Command Center (Risk Score, Altair charts, history, PDF/MD/CSV/JSON)
+├── app.py                     # Streamlit Command Center (Risk Score, Altair charts, Sector Benchmark, exports)
+├── batch_runner.py            # Passive multi-bank batch scanner & CSV/MD/PDF sector aggregator
+├── targets_bfsi_india.csv     # 24 DNS-validated Indian banks (PSU, Private, RRB, Small Finance/Payments)
 ├── state_schema.py            # Pydantic v2 models & LangGraph AgentState TypedDict schema
 ├── llm_factory.py             # Groq 120b -> Cloud Fast-Tier Fallback (20b) -> local Ollama failover engine
 ├── bfsi_compliance_kb.md      # Authoritative PCI-DSS v4.0, DORA, NYDFS, GLBA, OWASP API KB

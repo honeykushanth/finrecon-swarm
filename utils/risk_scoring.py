@@ -9,6 +9,7 @@ _FRAMEWORK_PATTERNS = (
     ("NYDFS Part 500", ("nydfs", "500.")),
     ("GLBA", ("glba", "safeguards")),
     ("OWASP API Top 10", ("owasp", "api1", "api7")),
+    ("RBI 2026 & CERT-In", ("rbi", "cert-in", "daksh")),
 )
 
 

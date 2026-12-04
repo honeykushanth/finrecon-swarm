@@ -1,11 +1,18 @@
 # app.py
 import json
+from pathlib import Path
 import re
 import altair as alt
 import pandas as pd
 import streamlit as st
 
 from agents.graph import stream_finrecon_swarm
+from batch_runner import (
+    DEFAULT_BATCH_DIR,
+    aggregate_batch_reports,
+    build_benchmark_dataframe,
+    load_batch_snapshots,
+)
 from utils.history import list_scan_snapshots, load_scan_snapshot
 from utils.pdf_exporter import markdown_to_pdf_bytes
 from utils.risk_scoring import compute_bfsi_risk_metrics
@@ -39,6 +46,144 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+
+
+def _render_sector_benchmark_tab():
+    """Renders the Indian BFSI multi-bank passive sector benchmark tab from reports/batch/."""
+    st.subheader("Indian BFSI Passive Sector Benchmark (20+ Banks)")
+    snapshots = load_batch_snapshots(DEFAULT_BATCH_DIR)
+    if not snapshots:
+        st.info(
+            "No batch benchmark snapshots found yet in `reports/batch/`. "
+            "Run the strictly passive batch benchmark CLI to populate sector comparisons:"
+        )
+        st.code(
+            ".\\venv\\Scripts\\python.exe batch_runner.py --input targets_bfsi_india.csv --delay 5 --resume",
+            language="powershell",
+        )
+        return
+
+    df = build_benchmark_dataframe(snapshots)
+
+    # Ensure aggregate CSV/MD/PDF exist or refresh on demand
+    csv_path = DEFAULT_BATCH_DIR / "sector_benchmark_summary.csv"
+    md_path = DEFAULT_BATCH_DIR / "sector_benchmark_report.md"
+    pdf_path = DEFAULT_BATCH_DIR / "sector_benchmark_report.pdf"
+    if not (csv_path.exists() and md_path.exists() and pdf_path.exists()):
+        aggregate_batch_reports(DEFAULT_BATCH_DIR)
+
+    col_ref, _ = st.columns([1, 3])
+    with col_ref:
+        if st.button("🔄 Refresh Aggregated Benchmark", width="stretch"):
+            aggregate_batch_reports(DEFAULT_BATCH_DIR)
+            st.rerun()
+
+    # Sector KPI row
+    b1, b2, b3, b4 = st.columns(4)
+    avg_score = round(float(df["risk_score"].mean()), 1)
+    dmarc_enforced_pct = round(
+        100.0 * float(df["dmarc_policy"].isin(["reject", "quarantine"]).sum()) / len(df), 1
+    )
+    b1.metric("Banks Assessed", len(df))
+    b2.metric("Sector Mean Risk Score", f"{avg_score}/100")
+    b3.metric("Total CISA KEV Hits", int(df["kev_hits"].sum()))
+    b4.metric("DMARC Enforced (%)", f"{dmarc_enforced_pct}%")
+
+    st.divider()
+
+    # Category Comparison Charts (PSU vs. Private vs. RRB vs. Small Finance/Payments)
+    cat_summary = []
+    for cat, grp in df.groupby("category", sort=True):
+        dmarc_pct = round(
+            100.0 * float(grp["dmarc_policy"].isin(["reject", "quarantine"]).sum()) / len(grp), 1
+        )
+        cat_summary.append(
+            {
+                "Category": cat,
+                "Avg Risk Score": round(float(grp["risk_score"].mean()), 1),
+                "DMARC Enforced (%)": dmarc_pct,
+                "Banks": len(grp),
+                "Total KEV Hits": int(grp["kev_hits"].sum()),
+                "Total High-EPSS": int(grp["high_epss_count"].sum()),
+            }
+        )
+    cat_df = pd.DataFrame(cat_summary)
+
+    ch_left, ch_right = st.columns(2)
+    with ch_left:
+        score_chart = (
+            alt.Chart(cat_df)
+            .mark_bar(cornerRadiusTopRight=4, cornerRadiusBottomRight=4, color="#dc2626")
+            .encode(
+                y=alt.Y("Category:N", sort="-x"),
+                x=alt.X("Avg Risk Score:Q", scale=alt.Scale(domain=[0, 100])),
+                tooltip=["Category", "Banks", "Avg Risk Score", "Total KEV Hits", "Total High-EPSS"],
+            )
+            .properties(height=230, title="Average External Risk Score by Bank Category")
+        )
+        st.altair_chart(score_chart, width="stretch")
+
+    with ch_right:
+        dmarc_chart = (
+            alt.Chart(cat_df)
+            .mark_bar(cornerRadiusTopRight=4, cornerRadiusBottomRight=4, color="#2563eb")
+            .encode(
+                y=alt.Y("Category:N", sort="-x"),
+                x=alt.X("DMARC Enforced (%):Q", scale=alt.Scale(domain=[0, 100])),
+                tooltip=["Category", "Banks", "DMARC Enforced (%)"],
+            )
+            .properties(height=230, title="DMARC Enforcement (reject/quarantine) by Category")
+        )
+        st.altair_chart(dmarc_chart, width="stretch")
+
+    st.divider()
+
+    # Download buttons
+    d1, d2, d3 = st.columns(3)
+    with d1:
+        st.download_button(
+            label="📊 Download Sector CSV",
+            data=csv_path.read_bytes() if csv_path.exists() else df.to_csv(index=False).encode("utf-8"),
+            file_name="sector_benchmark_summary.csv",
+            mime="text/csv",
+            width="stretch",
+        )
+    with d2:
+        st.download_button(
+            label="⬇️ Download Sector Markdown",
+            data=md_path.read_bytes() if md_path.exists() else b"",
+            file_name="sector_benchmark_report.md",
+            mime="text/markdown",
+            width="stretch",
+        )
+    with d3:
+        st.download_button(
+            label="📑 Download Sector PDF",
+            data=pdf_path.read_bytes() if pdf_path.exists() else b"",
+            file_name="sector_benchmark_report.pdf",
+            mime="application/pdf",
+            width="stretch",
+        )
+
+    st.divider()
+    st.subheader("Bank-by-Bank External Risk Leaderboard")
+    f_col1, f_col2 = st.columns(2)
+    with f_col1:
+        cat_filter = st.multiselect(
+            "Filter by Bank Category",
+            options=sorted(df["category"].unique().tolist()),
+            default=sorted(df["category"].unique().tolist()),
+        )
+    with f_col2:
+        grade_filter = st.multiselect(
+            "Filter by Risk Grade",
+            options=["F", "D", "C", "B", "A"],
+            default=["F", "D", "C", "B", "A"],
+        )
+
+    view_df = df[df["category"].isin(cat_filter) & df["risk_grade"].isin(grade_filter)]
+    st.dataframe(view_df, width="stretch", hide_index=True)
+
 
 # --- Sidebar Configuration ---
 with st.sidebar:
@@ -102,7 +247,7 @@ with st.sidebar:
         - **Cloud Fast-Tier Fallback:** Groq `openai/gpt-oss-20b`
         - **Local Failover:** Ollama `llama3.1`
         - **Passive Sources:** `crt.sh`, 3-tier DNS/DoH (A, MX, SPF, DMARC, CAA, CNAME), BGPView/`ipinfo.io`, Shodan InternetDB, CISA KEV, FIRST.org EPSS, NVD 2.0/OSV
-        - **Compliance KB:** PCI-DSS v4.0, DORA, NYDFS 500, GLBA, OWASP API
+        - **Compliance KB:** RBI CTRRAF 2026 (`DoS/2026-27/410`), CERT-In, PCI-DSS v4.0, DORA, NYDFS 500, GLBA, OWASP API
         """
     )
 
@@ -184,7 +329,6 @@ if state:
     )
     grade_fg = "#ef4444" if risk_grade in ("F", "D") else ("#f59e0b" if risk_grade == "C" else "#22c55e")
 
-    # Executive Risk Card + KPI Row
     col_score, c1, c2, c3, c4, c5 = st.columns([1.4, 1, 1, 1, 1, 1])
     with col_score:
         st.markdown(
@@ -210,15 +354,25 @@ if state:
 
     st.divider()
 
-    tab_report, tab_risk, tab_assets, tab_telemetry = st.tabs([
-        "📄 Executive Report & Export",
-        "⚖️ Compliance Risk Register",
-        "🛰️ Attack Surface & Email/DNS",
-        "🔧 Swarm Telemetry & Failover",
-    ])
+tab_report, tab_risk, tab_assets, tab_telemetry, tab_benchmark = st.tabs([
+    "📄 Executive Report & Export",
+    "⚖️ Compliance Risk Register",
+    "🛰️ Attack Surface & Email/DNS",
+    "🔧 Swarm Telemetry & Failover",
+    "📊 Sector Benchmark (Batch)",
+])
 
-    # Tab 1: Executive Report + Multi-format Downloads
-    with tab_report:
+with tab_report:
+    if not state:
+        st.markdown(
+            """
+            ### Ready to Start
+            1. Select an authorized test domain in the left sidebar (e.g., `scanme.nmap.org`).
+            2. Click **🚀 Launch Agent Swarm** to run the 5-node LangGraph passive reconnaissance pipeline.
+            3. Inspect the External Risk Score, Compliance Risk Register, and Email/DNS posture, or open **📊 Sector Benchmark (Batch)** to compare multi-bank results.
+            """
+        )
+    else:
         safe_slug = re.sub(r"[^a-zA-Z0-9._-]", "_", target_domain)
         dl1, dl2, dl3, dl4 = st.columns(4)
 
@@ -288,8 +442,10 @@ if state:
         st.divider()
         st.markdown(report_md)
 
-    # Tab 2: Interactive Compliance Risk Register + Analytics Charts
-    with tab_risk:
+with tab_risk:
+    if not state:
+        st.info("Run or load a target scan to inspect the Compliance Risk Register.")
+    else:
         st.subheader("Regulatory & Severity Distribution")
         ch1, ch2 = st.columns(2)
 
@@ -374,8 +530,10 @@ if state:
         else:
             st.info("No compliance findings generated for this target.")
 
-    # Tab 3: Attack Surface, Email/DNS Trust Posture & Asset Inventory
-    with tab_assets:
+with tab_assets:
+    if not state:
+        st.info("Run or load a target scan to inspect Attack Surface and Email/DNS posture.")
+    else:
         st.subheader("Passive Email & DNS Trust Posture (Anti-Spoofing & Takeover)")
         ep1, ep2, ep3, ep4 = st.columns(4)
         ep1.metric("SPF Policy", email_posture.get("spf_policy", "missing"))
@@ -422,10 +580,12 @@ if state:
                     if info.get("bfsi_port_alerts"):
                         st.warning("**BFSI Port Alerts:**\n- " + "\n- ".join(info["bfsi_port_alerts"]))
                     if info.get("supply_chain_cpes"):
-                        st.error("**DORA Art. 28 Third-Party Appliances:** " + ", ".join(info["supply_chain_cpes"]))
+                        st.error("**DORA Art. 28 & RBI Para 126 Third-Party Appliances:** " + ", ".join(info["supply_chain_cpes"]))
 
-    # Tab 4: Execution Trace & Failover Audit
-    with tab_telemetry:
+with tab_telemetry:
+    if not state:
+        st.info("Run or load a target scan to inspect Swarm Telemetry & LLM Failover logs.")
+    else:
         st.subheader("Agent Execution Trace")
         for line in state.get("execution_log", []):
             st.code(line, language="text")
@@ -443,12 +603,6 @@ if state:
                 st.warning(err)
         else:
             st.success("Zero errors or fallbacks triggered during this run.")
-else:
-    st.markdown(
-        """
-        ### Ready to Start
-        1. Select an authorized test domain in the left sidebar (e.g., `scanme.nmap.org`).
-        2. Click **🚀 Launch Agent Swarm** to run the 5-node LangGraph passive reconnaissance pipeline.
-        3. Inspect the External Risk Score, Compliance Risk Register, and Email/DNS posture, then export **PDF**, **Markdown**, **CSV**, or **JSON**.
-        """
-    )
+
+with tab_benchmark:
+    _render_sector_benchmark_tab()

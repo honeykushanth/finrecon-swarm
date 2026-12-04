@@ -63,3 +63,25 @@ You are an expert BFSI Vulnerability & Compliance Analyst. Cross-reference all i
 * **API7:2023 - Server Side Request Forgery (SSRF)**
   * *Trigger:* Outdated web-application frameworks vulnerable to SSRF (e.g., Apache `mod_proxy` flaws like CVE-2021-40438), allowing external actors to pivot into internal banking networks.
   * *Severity Modifier:* Elevate to **CRITICAL**.
+
+## 6. Reserve Bank of India (RBI) CTRRAF Directions, 2026 (`RBI/DoS/2026-27/410`) & CERT-In Alignment
+**Scope:** Reserve Bank of India (Commercial Banks - Cybersecurity, Technology: Risk, Resilience and Assurance Framework) Directions, 2026 (`RBI/DoS/2026-27/410`, issued July 31, 2026). RBI issued parallel entity-wise CTRRAF Directions on July 31, 2026 across Commercial Banks, Small Finance Banks, Payments Banks, and Regional Rural Banks (RRBs); this framework uses the Commercial Banks paragraph numbering below as the unified benchmark baseline, aligned with CERT-In Cyber Security Directions (6-hour incident reporting).
+
+* **Para 49: Inventory Management of Information Assets**
+  * *Trigger:* Unmanaged/legacy subdomains discovered in CT logs or dangling CNAME records pointing to unresolvable targets (`NXDOMAIN`).
+  * *Severity Modifier:* Elevate dangling CNAMEs to **HIGH** (or **CRITICAL** on auth/pay/api subdomains).
+* **Para 98 & Paras 151-155: Patch, Vulnerability & Change Management / VAPT Cadence**
+  * *Trigger:* Unpatched NVD CVEs, CISA KEV active exploits, or high-EPSS (>= 50%) vulnerabilities exposed on internet-facing banking hosts.
+  * *Severity Modifier:* Elevate CISA KEV hits to **CRITICAL**; high-EPSS (>= 50%) CVEs to **HIGH** (or **CRITICAL** if CVSS >= 7.0).
+* **Paras 104, 105, 110: User Access Control / Management**
+  * *Trigger:* Exposed remote administrative/access ports (SSH Port 22, RDP Port 3389, Telnet Port 23) or unauthenticated administrative portals on the public perimeter.
+  * *Severity Modifier:* Elevate exposed RDP/SSH/admin portals to **CRITICAL**.
+* **Para 126: Third-Party Arrangements**
+  * *Trigger:* Exposure or vulnerabilities in third-party enterprise perimeter appliances (e.g., Citrix, Fortinet, Cisco, F5 BIG-IP, Palo Alto, Ivanti).
+  * *Severity Modifier:* Elevate to **HIGH** (or **CRITICAL** if paired with a CISA KEV CVE).
+* **Para 140: Cryptographic Controls**
+  * *Trigger:* Expired SSL/TLS certificates in CT logs, plaintext HTTP (Port 80 without strict TLS), plaintext FTP/Telnet, or missing DNS CAA certificate issuance restrictions.
+  * *Severity Modifier:* Elevate expired TLS on payment/auth endpoints to **CRITICAL**; plaintext HTTP/FTP to **HIGH**; missing CAA to **MEDIUM**.
+* **Paras 175, 181, 183, 187, 190 & CERT-In: Cyber Incident Response & Anti-Phishing Readiness (6-Hour RBI DAKSH & CERT-In Reporting)**
+  * *Trigger:* Missing or monitor-only DMARC (`p=none`) or missing/permissive SPF (`+all`, `~all`) exposing bank domains to customer phishing, brand spoofing, and incident-response blind spots.
+  * *Severity Modifier:* Elevate missing DMARC/SPF to **HIGH**; weak DMARC (`p=none`) or softfail SPF (`~all`) to **MEDIUM**.

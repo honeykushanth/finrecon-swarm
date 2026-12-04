@@ -243,7 +243,7 @@ def _reconcile_findings(
             sev = "CRITICAL" if src.get("in_cisa_kev") else ("HIGH" if is_high_epss else src.get("severity", "HIGH"))
             if sev not in ("CRITICAL", "HIGH", "MEDIUM", "LOW"):
                 sev = "HIGH"
-            controls = ["PCI-DSS Req 6.3"]
+            controls = ["PCI-DSS Req 6.3", "RBI 2026 Para 98", "RBI 2026 Paras 151-155"]
             if src.get("known_ransomware_dora_11") or src.get("in_cisa_kev"):
                 controls.append("DORA Art. 11")
             normalized.append(
@@ -272,9 +272,12 @@ def _reconcile_findings(
                 f"port {port_num}" in t or f"({port_num})" in t for t in seen_titles_lower
             ):
                 is_crit_port = port_num in ("3389", "22", "445", "873", "1433", "3306", "5432", "6379", "27017")
-                controls = ["NYDFS Sec 500.12"] if port_num in ("22", "3389") else (
-                    ["PCI-DSS Req 11.2"] if port_num in ("1433", "3306", "5432", "6379", "27017") else ["NYDFS Sec 500.15"]
-                )
+                if port_num in ("22", "3389"):
+                    controls = ["NYDFS Sec 500.12", "RBI 2026 Paras 104/105/110"]
+                elif port_num in ("1433", "3306", "5432", "6379", "27017"):
+                    controls = ["PCI-DSS Req 11.2", "RBI 2026 Para 98"]
+                else:
+                    controls = ["NYDFS Sec 500.15", "RBI 2026 Para 140"]
                 if port_num in ("445", "873", "3389"):
                     controls.append("DORA Art. 11")
                 normalized.append(
@@ -307,7 +310,7 @@ def _reconcile_findings(
                         "epss_percentile": None,
                         "in_cisa_kev": False,
                         "adjusted_severity": "HIGH",
-                        "violated_controls": ["DORA Art. 28"],
+                        "violated_controls": ["DORA Art. 28", "RBI 2026 Para 126"],
                         "rationale": "Exposed enterprise perimeter vendor technology requires ICT third-party governance.",
                         "remediation": "Verify vendor patch currency, management plane isolation, and incident SLA.",
                     }
@@ -331,7 +334,7 @@ def _reconcile_findings(
                 "epss_percentile": None,
                 "in_cisa_kev": False,
                 "adjusted_severity": "CRITICAL" if is_pay else "MEDIUM",
-                "violated_controls": ["PCI-DSS Req 4.2"],
+                "violated_controls": ["PCI-DSS Req 4.2", "RBI 2026 Para 140"],
                 "rationale": "Certificate Transparency records show expired certificates requiring lifecycle governance.",
                 "remediation": "Decommission stale subdomains or automate certificate renewal and revocation monitoring.",
             }
@@ -352,7 +355,7 @@ def _reconcile_findings(
                     "epss_percentile": None,
                     "in_cisa_kev": False,
                     "adjusted_severity": "CRITICAL" if is_high_value else "HIGH",
-                    "violated_controls": ["DORA Art. 9", "GLBA Safeguards"],
+                    "violated_controls": ["DORA Art. 9", "GLBA Safeguards", "RBI 2026 Para 49"],
                     "rationale": cname_rec.get("reason", "Unresolvable CNAME target exposes subdomain takeover risk."),
                     "remediation": "Remove stale CNAME DNS record or reclaim the referenced third-party resource.",
                 }
@@ -381,7 +384,10 @@ def _reconcile_findings(
                     "epss_percentile": None,
                     "in_cisa_kev": False,
                     "adjusted_severity": "HIGH" if missing_dmarc else "MEDIUM",
-                    "violated_controls": ["DORA Art. 9", "NYDFS Sec 500.16"],
+                    "violated_controls": (
+                        ["DORA Art. 9", "NYDFS Sec 500.16", "RBI 2026 Paras 175-190", "CERT-In 2022 Directions"]
+                        + ([] if email_dns_posture.get("caa_present", True) else ["RBI 2026 Para 140"])
+                    ),
                     "rationale": "; ".join(email_issues[:3]),
                     "remediation": "Publish SPF with '-all', enforce DMARC 'p=reject', and configure DNS CAA records.",
                 }
