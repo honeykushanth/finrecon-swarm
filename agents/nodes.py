@@ -9,7 +9,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 
 from llm_factory import invoke_llm_with_failover
-from state_schema import AgentState, normalize_findings_list
+from state_schema import AgentState, canonicalize_control_name, normalize_findings_list
 from tools.agent_tools import (
     enrich_and_prioritize_cves,
     load_bfsi_compliance_kb,
@@ -38,10 +38,12 @@ def _extract_json_object(text: str) -> Dict[str, Any]:
     return json.loads(cleaned)
 
 
-def sanitize_report_markdown(markdown_text: str) -> str:
+def sanitize_report_markdown(
+    markdown_text: str, expected_date: Optional[str] = None
+) -> str:
     """
     Normalizes LLM-generated Markdown so both .md and .pdf outputs are free of
-    HTML <br> tags, smart Unicode dashes, and non-breaking spaces.
+    HTML <br> tags, smart Unicode dashes, non-breaking spaces, and stale dates.
     """
     replacements = {
         "\u2010": "-",
@@ -67,6 +69,12 @@ def sanitize_report_markdown(markdown_text: str) -> str:
     for src, dst in replacements.items():
         cleaned = cleaned.replace(src, dst)
     cleaned = re.sub(r"<br\s*/?>", "; ", cleaned, flags=re.IGNORECASE)
+    if expected_date:
+        cleaned = re.sub(
+            r"(?im)^(\*\*(?:Assessment\s+)?Date:\*\*).*$",
+            rf"\1 {expected_date}  ",
+            cleaned,
+        )
     return cleaned.strip() + "\n"
 
 
@@ -131,7 +139,11 @@ def osint_agent_node(state: AgentState) -> Dict[str, Any]:
 
     dns_data = json.loads(resolve_hosts_to_ips.invoke({"subdomains": subdomains}))
     resolved_ips = dns_data.get("unique_ips", [])
+    subdomain_ip_map = dns_data.get("subdomain_ip_map", {})
     errors.extend(dns_data.get("errors", []))
+
+    for cert in expired_certs:
+        cert["resolves_dns"] = bool(subdomain_ip_map.get(cert.get("subdomain", "")))
 
     email_posture = json.loads(passive_email_dns_posture.invoke({"domain": target}))
     dangling_cnames = json.loads(passive_dangling_cname_check.invoke({"subdomains": subdomains}))
@@ -144,7 +156,7 @@ def osint_agent_node(state: AgentState) -> Dict[str, Any]:
 
     logs.append(
         f"[OSINT] Discovered {len(subdomains)} prioritized subdomains, "
-        f"{len(resolved_ips)} unique IPs, {len(expired_certs)} expired cert records, "
+        f"{len(resolved_ips)} unique IPs, {len(expired_certs)} unrenewed expired cert records, "
         f"{len(dangling_cnames)} dangling CNAMEs, {len(email_posture.get('issues', []))} email/DNS trust gaps, "
         f"ASN: {target_asn}."
     )
@@ -153,6 +165,7 @@ def osint_agent_node(state: AgentState) -> Dict[str, Any]:
         "target_asn": target_asn,
         "discovered_subdomains": subdomains,
         "resolved_ips": resolved_ips,
+        "subdomain_ip_map": subdomain_ip_map,
         "expired_certificates": expired_certs,
         "asn_details": asn_details,
         "email_dns_posture": email_posture,
@@ -297,12 +310,27 @@ def _reconcile_findings(
                 )
                 seen_ids.add(port_key)
 
-        # Third-party supply-chain appliances (DORA Art. 28)
+        # Third-party supply-chain appliances (DORA Art. 28 / RBI Para 126) - deduplicated per IP/vendor
         for cpe in info.get("supply_chain_cpes", []):
-            if not any("dora art. 28" in " ".join(f.get("violated_controls", [])).lower() for f in normalized):
+            cpe_low = cpe.lower()
+            vendor_token = cpe_low.split(":")[2] if len(cpe_low.split(":")) > 2 else cpe_low
+            already_covered = any(
+                (f.get("asset") == ip or ip in str(f.get("title", "")))
+                and (
+                    any(
+                        ctrl in ("DORA Art. 28", "RBI 2026 Para 126")
+                        for ctrl in (f.get("violated_controls") or [])
+                    )
+                    or vendor_token in str(f.get("title", "")).lower()
+                    or "supply" in str(f.get("finding_id", "")).lower()
+                    or "appliance" in str(f.get("title", "")).lower()
+                )
+                for f in normalized
+            )
+            if not already_covered:
                 normalized.append(
                     {
-                        "finding_id": "SUPPLY-CHAIN-CPE",
+                        "finding_id": f"SUPPLY-CHAIN-{vendor_token.upper()[:10]}",
                         "asset": ip,
                         "title": f"Third-Party Perimeter Appliance Exposed: {cpe}",
                         "base_cvss": "N/A",
@@ -316,34 +344,60 @@ def _reconcile_findings(
                     }
                 )
 
-    # 4. Ensure expired SSL certificates are preserved
-    if expired_certificates and not any(
-        "cert" in fid.lower() or "expired" in t or "tls" in t
-        for fid in seen_ids
-        for t in seen_titles_lower
-    ):
-        sample = expired_certificates[0]
+    # 4. Ensure unrenewed expired SSL certificates are preserved (split resolving vs non-resolving)
+    resolving_expired = [c for c in expired_certificates if c.get("resolves_dns", True)]
+    non_resolving_expired = [c for c in expired_certificates if not c.get("resolves_dns", True)]
+    has_cert_finding = any(
+        "cert" in str(f.get("finding_id", "")).lower()
+        or "expired" in str(f.get("title", "")).lower()
+        or "tls" in str(f.get("title", "")).lower()
+        for f in normalized
+    )
+    if resolving_expired and not has_cert_finding:
+        sample = resolving_expired[0]
         is_pay = any(kw in sample.get("subdomain", "") for kw in ("pay", "secure", "checkout", "api", "auth"))
         normalized.append(
             {
                 "finding_id": "CERT-EXPIRED",
                 "asset": sample.get("subdomain", target_domain),
-                "title": f"Expired SSL/TLS Certificate(s) in CT Logs ({len(expired_certificates)} record(s))",
+                "title": f"Unrenewed Expired SSL/TLS Certificate(s) on Active Host ({len(resolving_expired)} record(s))",
                 "base_cvss": "N/A",
                 "epss_score": None,
                 "epss_percentile": None,
                 "in_cisa_kev": False,
-                "adjusted_severity": "CRITICAL" if is_pay else "MEDIUM",
+                "adjusted_severity": "CRITICAL" if is_pay else "HIGH",
                 "violated_controls": ["PCI-DSS Req 4.2", "RBI 2026 Para 140"],
-                "rationale": "Certificate Transparency records show expired certificates requiring lifecycle governance.",
-                "remediation": "Decommission stale subdomains or automate certificate renewal and revocation monitoring.",
+                "rationale": "Resolving subdomain has no newer valid certificate in CT logs.",
+                "remediation": "Renew and deploy valid TLS certificates immediately and automate lifecycle monitoring.",
+            }
+        )
+    elif non_resolving_expired and not has_cert_finding:
+        sample = non_resolving_expired[0]
+        normalized.append(
+            {
+                "finding_id": "CERT-HISTORICAL-UNRESOLVED",
+                "asset": sample.get("subdomain", target_domain),
+                "title": f"Historical Unrenewed CT Certificate(s) on Non-Resolving Subdomain(s) ({len(non_resolving_expired)})",
+                "base_cvss": "N/A",
+                "epss_score": None,
+                "epss_percentile": None,
+                "in_cisa_kev": False,
+                "adjusted_severity": "LOW",
+                "violated_controls": ["RBI 2026 Para 49"],
+                "rationale": "CT logs show expired certificates for subdomains that no longer resolve in public DNS.",
+                "remediation": "Confirm host decommissioning and remove any stale DNS/CT inventory references.",
             }
         )
 
     # 5. Ensure dangling CNAMEs are preserved
     for cname_rec in dangling_cnames:
         sub = cname_rec.get("subdomain", target_domain)
-        if not any("cname" in fid.lower() or "takeover" in t or sub in t for fid in seen_ids for t in seen_titles_lower):
+        if not any(
+            "cname" in str(f.get("finding_id", "")).lower()
+            or "takeover" in str(f.get("title", "")).lower()
+            or sub in str(f.get("title", "")).lower()
+            for f in normalized
+        ):
             is_high_value = any(kw in sub for kw in ("pay", "api", "auth", "login", "portal"))
             normalized.append(
                 {
@@ -361,35 +415,64 @@ def _reconcile_findings(
                 }
             )
 
-    # 6. Ensure passive Email/DNS trust gaps (DMARC/SPF/CAA) are preserved
+    # 6. Ensure passive Email/DNS trust gaps (DMARC/SPF/CAA) are preserved with tailored remediation
     email_issues = (email_dns_posture or {}).get("issues", []) or []
     if email_issues:
-        has_email_finding = any(
-            any(k in fid.lower() for k in ("dmarc", "spf", "email", "dns-trust"))
-            or any(k in t for k in ("dmarc", "spf", "spoofing"))
-            for fid in seen_ids
-            for t in seen_titles_lower
+        has_email_or_caa_finding = any(
+            any(k in str(f.get("finding_id", "")).lower() for k in ("dmarc", "spf", "email", "dns-trust", "caa"))
+            or any(k in str(f.get("title", "")).lower() for k in ("dmarc", "spf", "spoofing", "caa", "email"))
+            for f in normalized
         )
-        if not has_email_finding:
-            dmarc_policy = email_dns_posture.get("dmarc_policy", "missing")
-            spf_policy = email_dns_posture.get("spf_policy", "missing")
-            missing_dmarc = not email_dns_posture.get("dmarc_present", False)
+        if not has_email_or_caa_finding:
+            dmarc_present = bool(email_dns_posture.get("dmarc_present", False))
+            dmarc_policy = str(email_dns_posture.get("dmarc_policy", "missing"))
+            spf_present = bool(email_dns_posture.get("spf_present", False))
+            spf_policy = str(email_dns_posture.get("spf_policy", "missing"))
+            caa_present = bool(email_dns_posture.get("caa_present", False))
+
+            remediation_steps: List[str] = []
+            controls: List[str] = []
+            if not spf_present:
+                remediation_steps.append("Publish an SPF TXT record ending with '-all'")
+            elif spf_policy in ("permissive (+all)", "neutral (?all)", "softfail (~all)"):
+                remediation_steps.append(f"Tighten SPF policy from '{spf_policy}' to strict '-all'")
+
+            if not dmarc_present:
+                remediation_steps.append("Publish a DMARC TXT record at _dmarc with 'p=reject'")
+            elif dmarc_policy == "none":
+                remediation_steps.append("Upgrade DMARC policy from 'p=none' to 'p=quarantine' or 'p=reject'")
+
+            if not caa_present:
+                remediation_steps.append("Publish a DNS CAA record restricting authorized Certificate Authorities")
+
+            has_email_gap = (not dmarc_present) or dmarc_policy == "none" or (not spf_present) or spf_policy in ("permissive (+all)", "neutral (?all)", "softfail (~all)")
+            if has_email_gap:
+                controls.extend(["DORA Art. 9", "NYDFS Sec 500.16", "RBI 2026 Paras 175-190", "CERT-In 2022 Directions"])
+            if not caa_present:
+                controls.extend(["PCI-DSS Req 4.2", "RBI 2026 Para 140"])
+
+            if not has_email_gap and not caa_present:
+                finding_id = "DNS-CAA-MISSING"
+                title = "Missing DNS CAA Record (Unrestricted Certificate Issuance)"
+                sev = "MEDIUM"
+            else:
+                finding_id = "DNS-EMAIL-TRUST"
+                title = f"Passive Email/DNS Trust Gap (DMARC: {dmarc_policy}, SPF: {spf_policy}, CAA: {'present' if caa_present else 'missing'})"
+                sev = "HIGH" if (not dmarc_present or not spf_present) else "MEDIUM"
+
             normalized.append(
                 {
-                    "finding_id": "DNS-EMAIL-TRUST",
+                    "finding_id": finding_id,
                     "asset": target_domain,
-                    "title": f"Passive Email/DNS Trust Gap (DMARC: {dmarc_policy}, SPF: {spf_policy})",
+                    "title": title,
                     "base_cvss": "N/A",
                     "epss_score": None,
                     "epss_percentile": None,
                     "in_cisa_kev": False,
-                    "adjusted_severity": "HIGH" if missing_dmarc else "MEDIUM",
-                    "violated_controls": (
-                        ["DORA Art. 9", "NYDFS Sec 500.16", "RBI 2026 Paras 175-190", "CERT-In 2022 Directions"]
-                        + ([] if email_dns_posture.get("caa_present", True) else ["RBI 2026 Para 140"])
-                    ),
+                    "adjusted_severity": sev,
+                    "violated_controls": controls,
                     "rationale": "; ".join(email_issues[:3]),
-                    "remediation": "Publish SPF with '-all', enforce DMARC 'p=reject', and configure DNS CAA records.",
+                    "remediation": ". ".join(remediation_steps) + "." if remediation_steps else "Review DNS trust records.",
                 }
             )
 
@@ -555,6 +638,8 @@ def _build_deterministic_report(ctx: Dict[str, Any]) -> str:
     ep = ctx.get("email_dns_posture", {})
     cnames = ctx.get("dangling_cnames", [])
     subs = ctx.get("discovered_subdomains", [])
+    sub_ip_map = ctx.get("subdomain_ip_map", {}) or {}
+    unresolved_subs = ctx.get("unresolved_subdomains", []) or []
     ips = ctx.get("resolved_ips", [])
     infra = ctx.get("infrastructure_summary", {})
     findings = ctx.get("compliance_risk_register", [])
@@ -577,12 +662,18 @@ def _build_deterministic_report(ctx: Dict[str, Any]) -> str:
         ),
         "",
         "## 2. Financial Asset & Email/DNS Trust Inventory",
-        "| Subdomain | Resolved IPs |",
+        "| Resolved Subdomain | Exact Resolved IP(s) |",
         "|---|---|",
     ]
-    ip_str = ", ".join(ips) if ips else "None"
-    for sub in subs[:20]:
-        lines.append(f"| {sub} | {ip_str} |")
+    for sub, mapped_ips in sub_ip_map.items():
+        lines.append(f"| {sub} | {', '.join(mapped_ips)} |")
+    if not sub_ip_map:
+        lines.append(f"| {ctx['target_domain']} | {', '.join(ips) if ips else 'None'} |")
+    if unresolved_subs:
+        lines.extend([
+            "",
+            "**Unresolved / Historical CT Records (No Active DNS A Record):** " + ", ".join(unresolved_subs[:20]),
+        ])
     lines.extend([
         "",
         f"- **SPF Policy:** {ep.get('spf_policy', 'missing')}",
@@ -678,6 +769,9 @@ def report_synthesizer_node(
     }
 
     kev_hits = [c.get("cve_id") for c in enriched_cves if c.get("in_cisa_kev")]
+    subdomains = state.get("discovered_subdomains", []) or []
+    subdomain_ip_map = state.get("subdomain_ip_map", {}) or {}
+    unresolved_subdomains = [s for s in subdomains if s not in subdomain_ip_map]
 
     report_context = {
         "target_domain": state["target_domain"],
@@ -685,8 +779,10 @@ def report_synthesizer_node(
         "target_asn": state.get("target_asn", "Unknown"),
         "asn_details": state.get("asn_details", {}),
         "deterministic_risk_metrics": risk_metrics,
-        "discovered_subdomains": state.get("discovered_subdomains", []),
+        "discovered_subdomains": subdomains,
         "resolved_ips": state.get("resolved_ips", []),
+        "subdomain_ip_map": subdomain_ip_map,
+        "unresolved_subdomains": unresolved_subdomains,
         "email_dns_posture": email_posture,
         "dangling_cnames": dangling_cnames,
         "expired_certificates_sample": expired_certs[:5],
@@ -716,6 +812,8 @@ def report_synthesizer_node(
                 "- NEVER use HTML tags like <br> inside Markdown tables; separate items with semicolons or commas instead.\n"
                 "- Cite the EXACT numbers from `deterministic_risk_metrics` (risk_score, risk_grade, severity_counts) "
                 "and `exact_kev_and_epss_metrics.cisa_kev_hit_count`.\n"
+                "- Use `report_date` verbatim for Assessment Date.\n"
+                "- In Section 2, ONLY map subdomains present in `subdomain_ip_map` to their exact IPv4 addresses; list `unresolved_subdomains` separately as Unresolved / Historical CT Records (never guess IPs).\n"
                 "- Include EPSS 30-day exploitation probability (%) in the Compliance Risk Register table when available.\n"
                 "- Include passive Email/DNS Trust Posture (SPF, DMARC, MX, CAA, Dangling CNAMEs) in Section 2.\n"
                 "- Include every item from `compliance_risk_register` in Section 4.\n"
@@ -730,7 +828,7 @@ def report_synthesizer_node(
         raw_report_md, provider_used, warns = invoke_llm_with_failover(
             messages, tier="reasoning", temperature=0.2, validator=_is_complete_report
         )
-        report_md = sanitize_report_markdown(raw_report_md)
+        report_md = sanitize_report_markdown(raw_report_md, expected_date=current_date)
         providers.append(f"Report Synthesizer -> {provider_used}")
         errors.extend(warns)
     except Exception as e:
@@ -738,7 +836,9 @@ def report_synthesizer_node(
         errors.append(err_msg)
         logger.warning(err_msg)
         providers.append("Report Synthesizer -> Deterministic Fallback")
-        report_md = sanitize_report_markdown(_build_deterministic_report(report_context))
+        report_md = sanitize_report_markdown(
+            _build_deterministic_report(report_context), expected_date=current_date
+        )
 
     if save_artifacts:
         reports_dir = BASE_DIR / "reports"

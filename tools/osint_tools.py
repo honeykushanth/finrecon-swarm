@@ -39,7 +39,7 @@ def enumerate_subdomains_crtsh(domain: str, max_results: int = 25) -> Dict[str, 
     clean_domain = sanitize_target_domain(domain)
     url = f"https://crt.sh/?q=%.{clean_domain}&output=json"
     subdomains = set()
-    expired_certs_by_sub: Dict[str, Dict[str, str]] = {}
+    latest_cert_by_sub: Dict[str, Tuple[datetime, str, str]] = {}
     errors: List[str] = []
 
     try:
@@ -57,27 +57,25 @@ def enumerate_subdomains_crtsh(domain: str, max_results: int = 25) -> Dict[str, 
                 continue
             name_value = str(entry.get("name_value", ""))
             not_after = str(entry.get("not_after", ""))
-            is_expired = False
+            exp_dt: Optional[datetime] = None
 
             if not_after:
                 try:
                     exp_dt = datetime.strptime(not_after[:19], "%Y-%m-%dT%H:%M:%S")
-                    is_expired = exp_dt < now_utc
                 except ValueError:
-                    pass
+                    exp_dt = None
 
+            issuer = str(entry.get("issuer_name", "Unknown"))[:80]
             for raw_name in name_value.splitlines():
                 clean_name = raw_name.strip().lower().lstrip("*.").rstrip(".")
                 if clean_name and (
                     clean_name == clean_domain or clean_name.endswith(f".{clean_domain}")
                 ):
                     subdomains.add(clean_name)
-                    if is_expired and clean_name not in expired_certs_by_sub and len(expired_certs_by_sub) < 15:
-                        expired_certs_by_sub[clean_name] = {
-                            "subdomain": clean_name,
-                            "expired_on": not_after[:10],
-                            "issuer": str(entry.get("issuer_name", "Unknown"))[:80],
-                        }
+                    if exp_dt is not None:
+                        prev = latest_cert_by_sub.get(clean_name)
+                        if prev is None or exp_dt > prev[0]:
+                            latest_cert_by_sub[clean_name] = (exp_dt, not_after[:10], issuer)
     except Exception as e:
         msg = f"crt.sh lookup failed for {clean_domain}: {str(e)}"
         errors.append(msg)
@@ -92,7 +90,16 @@ def enumerate_subdomains_crtsh(domain: str, max_results: int = 25) -> Dict[str, 
         return (0 if has_kw else 1, len(sub), sub)
 
     sorted_subs = sorted(subdomains, key=bfsi_priority)[:max_results]
-    expired_certs = list(expired_certs_by_sub.values())[:10]
+    now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+    expired_certs = [
+        {
+            "subdomain": sub,
+            "expired_on": exp_str,
+            "issuer": issuer,
+        }
+        for sub, (latest_dt, exp_str, issuer) in sorted(latest_cert_by_sub.items())
+        if latest_dt <= now_utc
+    ][:10]
 
     return {
         "domain": clean_domain,

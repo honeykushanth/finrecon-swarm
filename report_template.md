@@ -9,7 +9,7 @@
 *(Provide a concise CISO-level summary citing exact External Risk Score/Grade, CISA KEV count, EPSS exposure, critical perimeter alerts, and passive email/DNS trust posture.)*
 
 ## 2. Financial Asset & Email/DNS Trust Inventory
-*(Present a Markdown table of discovered subdomains and resolved IPs, plus a compact passive Email & DNS Security Posture summary covering SPF, DMARC, MX, CAA, expired certificates, and any dangling CNAME records.)*
+*(Present a Markdown table mapping ONLY resolved subdomains from `subdomain_ip_map` to their exact IPv4 addresses, and list any `unresolved_subdomains` separately as Unresolved / Historical CT Records. Include a compact passive Email & DNS Security Posture summary covering SPF, DMARC, MX, CAA, unrenewed expired certificates, and any dangling CNAME records.)*
 
 ## 3. Exposed Attack Surface
 *(Present a Markdown table of internet-facing IPs, hostnames, open ports, CPEs, and BFSI regulatory port/vendor alerts discovered passively via Shodan InternetDB.)*

@@ -17,11 +17,12 @@ from langchain_core.messages import HumanMessage, SystemMessage
 import batch_runner
 from agents.nodes import _reconcile_findings, sanitize_report_markdown, supervisor_node
 import llm_factory
-from state_schema import normalize_findings_list
+from state_schema import canonicalize_control_name, normalize_findings_list
 from tools.agent_tools import load_bfsi_compliance_kb
 from tools.infra_tools import profile_ip_internetdb, profile_multiple_ips
 from tools.osint_tools import (
     check_dangling_cnames,
+    enumerate_subdomains_crtsh,
     inspect_email_dns_posture,
     resolve_subdomains_to_ips,
 )
@@ -60,6 +61,15 @@ class TestValidationAndSchemas(unittest.TestCase):
         self.assertEqual(normalized[0]["adjusted_severity"], "CRITICAL")
         self.assertEqual(normalized[0]["base_cvss"], "9.0")
         self.assertEqual(normalized[0]["violated_controls"], ["PCI-DSS Req 6.3", "DORA Art. 11"])
+
+    def test_canonicalize_control_name(self):
+        self.assertEqual(canonicalize_control_name("PCI-DSS 4.2"), "PCI-DSS Req 4.2")
+        self.assertEqual(canonicalize_control_name("PCI DSS 6.3"), "PCI-DSS Req 6.3")
+        self.assertEqual(canonicalize_control_name("DORA Art 28"), "DORA Art. 28")
+        self.assertEqual(canonicalize_control_name("DORA Article 9"), "DORA Art. 9")
+        self.assertEqual(canonicalize_control_name("RBI Para 140"), "RBI 2026 Para 140")
+        self.assertEqual(canonicalize_control_name("RBI Para 126"), "RBI 2026 Para 126")
+        self.assertEqual(canonicalize_control_name("NYDFS 500.15"), "NYDFS Sec 500.15")
 
 
 class TestComplianceKBAndRouter(unittest.TestCase):
@@ -168,6 +178,26 @@ class TestPassiveOsintAndInfra(unittest.TestCase):
         self.assertEqual(info["status"], "Success")
         self.assertTrue(any("5432" in a for a in info["bfsi_port_alerts"]))
         self.assertEqual(len(info["supply_chain_cpes"]), 1)
+
+    @patch("tools.osint_tools.get_http_session")
+    def test_crtsh_ignores_renewed_certificates(self, mock_get_sess):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = [
+            # Renewed domain: one old expired cert + one valid 2029 cert -> NOT expired
+            {"name_value": "bank.test", "not_after": "2022-01-01T00:00:00", "issuer_name": "OldCA"},
+            {"name_value": "bank.test", "not_after": "2029-12-31T00:00:00", "issuer_name": "NewCA"},
+            # Truly unrenewed subdomain -> SHOULD be flagged
+            {"name_value": "legacy.bank.test", "not_after": "2023-05-01T00:00:00", "issuer_name": "OldCA"},
+        ]
+        mock_sess = MagicMock()
+        mock_sess.get.return_value = mock_resp
+        mock_get_sess.return_value = mock_sess
+
+        res = enumerate_subdomains_crtsh("bank.test")
+        expired_subs = [c["subdomain"] for c in res["expired_certificates_sample"]]
+        self.assertNotIn("bank.test", expired_subs)
+        self.assertEqual(expired_subs, ["legacy.bank.test"])
 
 
 class TestVulnEnrichmentAndScoring(unittest.TestCase):
@@ -285,6 +315,50 @@ class TestVulnEnrichmentAndScoring(unittest.TestCase):
         self.assertIn(metrics["risk_grade"], ("D", "F"))
         self.assertGreater(metrics["framework_counts"].get("RBI 2026 & CERT-In", 0), 0)
 
+    def test_tailored_caa_only_remediation_and_supply_chain_dedup(self):
+        infra = {
+            "10.0.0.1": {
+                "ports": [443],
+                "bfsi_port_alerts": [],
+                "supply_chain_cpes": ["cpe:2.3:o:fortinet:fortios:7.0:*:*:*:*:*:*:*"],
+                "vulns": [],
+            }
+        }
+        email_posture = {
+            "dmarc_present": True,
+            "dmarc_policy": "reject",
+            "spf_present": True,
+            "spf_policy": "strict (-all)",
+            "caa_present": False,
+            "issues": ["Missing CAA DNS record - no CA issuance restriction configured"],
+        }
+        llm_findings = [
+            {
+                "finding_id": "THIRD-PARTY-FW",
+                "asset": "10.0.0.1",
+                "title": "Exposed Fortinet Firewall",
+                "adjusted_severity": "HIGH",
+                "violated_controls": ["DORA Art 28", "RBI Para 126"],
+            }
+        ]
+        reconciled = _reconcile_findings(
+            llm_findings=llm_findings,
+            target_domain="bank.test",
+            infra_map=infra,
+            enriched_cves=[],
+            expired_certificates=[],
+            email_dns_posture=email_posture,
+            dangling_cnames=[],
+        )
+        # Should NOT duplicate supply-chain CPE finding for 10.0.0.1
+        supply_findings = [f for f in reconciled if "forti" in f["title"].lower() or "supply" in f["finding_id"].lower()]
+        self.assertEqual(len(supply_findings), 1)
+        # DNS finding should ONLY recommend CAA, not SPF/DMARC
+        caa_finding = next(f for f in reconciled if f["finding_id"] == "DNS-CAA-MISSING")
+        self.assertIn("CAA", caa_finding["remediation"])
+        self.assertNotIn("DMARC", caa_finding["remediation"])
+        self.assertNotIn("SPF", caa_finding["remediation"])
+
 
 class TestFailoverPdfAndHistory(unittest.TestCase):
     @patch("llm_factory.ChatOllama")
@@ -341,15 +415,19 @@ class TestFailoverPdfAndHistory(unittest.TestCase):
     def test_markdown_sanitization_and_executive_pdf(self):
         dirty_md = (
             "# FinRecon-Swarm Report\n\n"
+            "**Target Entity:** scanme.nmap.org  \n"
+            "**Assessment Date:** 2024-01-01  \n"
             "## 1. Executive Summary\nRisk score\u2014high.\n\n"
             "| Finding | Asset | Severity | CVSS | EPSS | KEV | Controls | Remediation |\n"
             "|---|---|---|---|---|---|---|---|\n"
             "| CVE-2021-40438 | 45.33.32.156 | CRITICAL | 9.0 | 97.1% | YES | PCI-DSS 6.3<br>DORA Art. 11 | "
             "Patch cpe:2.3:a:apache:http_server:2.4.7:*:*:*:*:*:*:* and https://httpd.apache.org/security/vulnerabilities_24.html |\n"
         )
-        cleaned = sanitize_report_markdown(dirty_md)
+        cleaned = sanitize_report_markdown(dirty_md, expected_date="2026-12-05 00:00 UTC")
         self.assertNotIn("<br>", cleaned)
         self.assertNotIn("\u2014", cleaned)
+        self.assertIn("**Assessment Date:** 2026-12-05 00:00 UTC", cleaned)
+        self.assertNotIn("2024-01-01", cleaned)
 
         metrics = {
             "risk_score": 82,
@@ -369,6 +447,15 @@ class TestFailoverPdfAndHistory(unittest.TestCase):
         )
         self.assertTrue(pdf_bytes.startswith(b"%PDF-"))
         self.assertGreater(len(pdf_bytes), 2000)
+
+        landscape_pdf = markdown_to_pdf_bytes(
+            cleaned,
+            target_domain="Indian BFSI Benchmark (3 Banks)",
+            risk_metrics=metrics,
+            orientation="L",
+        )
+        self.assertTrue(landscape_pdf.startswith(b"%PDF-"))
+        self.assertGreater(len(landscape_pdf), 2000)
 
     def test_scan_history_roundtrip(self):
         with tempfile.TemporaryDirectory() as tmpdir:

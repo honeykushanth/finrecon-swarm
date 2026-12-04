@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional
 import pandas as pd
 
 from agents.graph import run_finrecon_swarm
+from state_schema import canonicalize_control_name
 from utils.logging_config import get_logger
 from utils.pdf_exporter import markdown_to_pdf_bytes
 from utils.validation import sanitize_target_domain
@@ -72,7 +73,7 @@ def _extract_top_rbi_pci_controls(findings: List[Dict[str, Any]], limit: int = 3
     counter: Counter[str] = Counter()
     for f in findings or []:
         for ctrl in f.get("violated_controls", []) or []:
-            c_str = str(ctrl).strip()
+            c_str = canonicalize_control_name(str(ctrl))
             low = c_str.lower()
             if any(tok in low for tok in ("rbi", "pci", "cert-in", "dora", "nydfs")):
                 counter[c_str] += 1
@@ -175,12 +176,17 @@ def aggregate_batch_reports(batch_dir: Path = DEFAULT_BATCH_DIR) -> Dict[str, An
         )
     cat_df = pd.DataFrame(cat_rows).sort_values(by="Avg Risk Score", ascending=False)
 
-    # Top global control violations across all snapshots
+    # Top global control violations across all snapshots (canonicalized)
     global_ctrl_counter: Counter[str] = Counter()
     for snap in snapshots:
         for f in snap.get("cve_findings", []) or []:
             for c in f.get("violated_controls", []) or []:
-                global_ctrl_counter[str(c).strip()] += 1
+                canon = canonicalize_control_name(str(c))
+                if canon:
+                    global_ctrl_counter[canon] += 1
+
+    present_categories = sorted(df["category"].dropna().unique().tolist())
+    cat_summary_label = ", ".join(present_categories) if present_categories else "Uncategorized"
 
     lines = [
         "# FinRecon-Swarm: Indian BFSI Passive Sector Benchmark Report",
@@ -192,8 +198,8 @@ def aggregate_batch_reports(batch_dir: Path = DEFAULT_BATCH_DIR) -> Dict[str, An
         "",
         "## 1. Executive Sector Summary",
         (
-            f"Across **{len(df)}** Indian banking domains spanning Public Sector, Private Sector, Regional Rural Banks (post-2025 One State One RRB), "
-            f"and Small Finance / Payments / Co-op Banks, the mean External Risk Score is **{avg_score}/100**. "
+            f"Across **{len(df)}** Indian banking domains spanning {cat_summary_label}, "
+            f"the mean External Risk Score is **{avg_score}/100**. "
             f"Passive telemetry identified **{total_kevs} CISA KEV** active exploitation hit(s) and **{total_high_epss} high-EPSS (>=50%)** CVE(s). "
             f"Anti-phishing DNS enforcement stands at **{dmarc_enforced_pct}%** for DMARC (`p=reject`/`quarantine`) and **{spf_strict_pct}%** for strict SPF (`-all`)."
         ),
@@ -252,6 +258,7 @@ def aggregate_batch_reports(batch_dir: Path = DEFAULT_BATCH_DIR) -> Dict[str, An
         target_asn="Multi-Bank Sector Aggregate",
         subdomains_count=int(df["subdomains_count"].sum()),
         resolved_ips_count=int(df["resolved_ips_count"].sum()),
+        orientation="L",
     )
     pdf_path.write_bytes(pdf_bytes)
 

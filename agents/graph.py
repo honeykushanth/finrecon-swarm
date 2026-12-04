@@ -59,6 +59,7 @@ def create_initial_state(target_domain: str) -> AgentState:
         "target_asn": "Unknown",
         "discovered_subdomains": [],
         "resolved_ips": [],
+        "subdomain_ip_map": {},
         "expired_certificates": [],
         "asn_details": {},
         "email_dns_posture": {},

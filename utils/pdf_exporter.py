@@ -79,15 +79,16 @@ def _grade_colors(grade: str) -> Tuple[Tuple[int, int, int], Tuple[int, int, int
 
 
 class BFSIReportPDF(FPDF):
-    def __init__(self, target_domain: str):
-        super().__init__(orientation="P", unit="mm", format="A4")
+    def __init__(self, target_domain: str, orientation: str = "P"):
+        orient = "L" if str(orientation).upper() == "L" else "P"
+        super().__init__(orientation=orient, unit="mm", format="A4")
         self.target_domain = _sanitize_latin1(target_domain)
         self.set_margins(left=12, top=20, right=12)
         self.set_auto_page_break(auto=True, margin=16)
 
     def header(self):
         self.set_fill_color(15, 23, 42)
-        self.rect(0, 0, 210, 14, "F")
+        self.rect(0, 0, self.w, 14, "F")
         self.set_xy(12, 4)
         self.set_font("Helvetica", "B", 8.5)
         self.set_text_color(248, 250, 252)
@@ -309,6 +310,35 @@ def _render_table(pdf: BFSIReportPDF, table_lines: List[str]):
     pdf.ln(3)
 
 
+def _strip_leading_banner_metadata(markdown_text: str) -> str:
+    """
+    Removes redundant top title and metadata lines when the PDF executive banner
+    already displays Target, Date, Scope, and Deterministic Risk Score.
+    """
+    lines = (markdown_text or "").splitlines()
+    idx = 0
+    while idx < len(lines):
+        stripped = lines[idx].strip()
+        if not stripped:
+            idx += 1
+            continue
+        if stripped.startswith("# "):
+            idx += 1
+            continue
+        if re.match(
+            r"^\*\*(?:Target Entity|Assessment Date|Benchmark Date|Date|Deterministic Risk Score|Banks Assessed|Scope):\*\*",
+            stripped,
+            flags=re.IGNORECASE,
+        ):
+            idx += 1
+            continue
+        if stripped in ("---", "***", "___"):
+            idx += 1
+            break
+        break
+    return "\n".join(lines[idx:])
+
+
 def markdown_to_pdf_bytes(
     markdown_text: str,
     target_domain: str,
@@ -316,11 +346,13 @@ def markdown_to_pdf_bytes(
     target_asn: str = "Unknown",
     subdomains_count: int = 0,
     resolved_ips_count: int = 0,
+    orientation: str = "P",
 ) -> bytes:
     """Converts a synthesized BFSI Markdown report into a board-ready executive PDF."""
-    pdf = BFSIReportPDF(target_domain=target_domain)
+    pdf = BFSIReportPDF(target_domain=target_domain, orientation=orientation)
     pdf.add_page()
 
+    body_text = markdown_text or ""
     if risk_metrics:
         _draw_executive_banner(
             pdf=pdf,
@@ -330,8 +362,9 @@ def markdown_to_pdf_bytes(
             subdomains_count=subdomains_count,
             resolved_ips_count=resolved_ips_count,
         )
+        body_text = _strip_leading_banner_metadata(body_text)
 
-    lines = (markdown_text or "").splitlines()
+    lines = body_text.splitlines()
     i = 0
     while i < len(lines):
         raw_line = lines[i].rstrip()

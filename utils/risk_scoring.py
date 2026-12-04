@@ -62,7 +62,9 @@ def compute_bfsi_risk_metrics(
     sensitive_alerts_count = sum(
         len(info.get("bfsi_port_alerts", [])) for info in (infrastructure_map or {}).values()
     )
-    expired_certs_count = len(expired_certificates or [])
+    expired_certs_count = sum(
+        1 for c in (expired_certificates or []) if c.get("resolves_dns", True)
+    )
     dangling_cnames_count = len(dangling_cnames or [])
     email_gaps_count = len((email_dns_posture or {}).get("issues", []) or [])
 

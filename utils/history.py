@@ -33,6 +33,7 @@ def save_scan_snapshot(
         asn_details=state.get("asn_details", {}) or {},
         discovered_subdomains=state.get("discovered_subdomains", []) or [],
         resolved_ips=state.get("resolved_ips", []) or [],
+        subdomain_ip_map=state.get("subdomain_ip_map", {}) or {},
         expired_certificates=state.get("expired_certificates", []) or [],
         email_dns_posture=state.get("email_dns_posture", {}) or {},
         dangling_cnames=state.get("dangling_cnames", []) or [],

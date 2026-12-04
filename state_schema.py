@@ -1,9 +1,63 @@
 # state_schema.py
+import re
 from typing import Any, Dict, List, Literal, Optional, TypedDict
 from pydantic import BaseModel, Field, field_validator
 
 
 SeverityLevel = Literal["CRITICAL", "HIGH", "MEDIUM", "LOW"]
+
+
+def canonicalize_control_name(raw_control: str) -> str:
+    """Normalizes regulatory control strings so equivalent citations merge cleanly."""
+    text = re.sub(r"\s+", " ", str(raw_control or "").strip())
+    if not text:
+        return ""
+
+    low = text.lower()
+
+    # PCI-DSS variants -> PCI-DSS Req X.Y
+    m_pci = re.search(r"pci[\s-]*dss(?:\s*v?\d+(?:\.\d+)?)?\s*(?:req(?:uirement)?\.?)?\s*(\d+\.\d+)", low)
+    if m_pci:
+        return f"PCI-DSS Req {m_pci.group(1)}"
+
+    # DORA variants -> DORA Art. N
+    m_dora = re.search(r"dora\s*(?:art(?:icle)?\.?)?\s*(\d+)", low)
+    if m_dora:
+        return f"DORA Art. {m_dora.group(1)}"
+
+    # NYDFS variants -> NYDFS Sec 500.N
+    m_nydfs = re.search(r"nydfs\s*(?:23\s*nycrr\s*part\s*500\s*)?(?:sec(?:tion)?\.?|part)?\s*(500\.\d+)", low)
+    if m_nydfs:
+        return f"NYDFS Sec {m_nydfs.group(1)}"
+    if "nydfs" in low and "500" in low:
+        return "NYDFS Part 500"
+
+    # RBI 2026 variants -> RBI 2026 Para(s) ...
+    if "rbi" in low:
+        if "104" in low and "105" in low:
+            return "RBI 2026 Paras 104/105/110"
+        if "151" in low:
+            return "RBI 2026 Paras 151-155"
+        if "175" in low or "190" in low or "daksh" in low:
+            return "RBI 2026 Paras 175-190"
+        m_rbi_single = re.search(r"para(?:graph)?s?\.?\s*(\d+)", low)
+        if m_rbi_single:
+            return f"RBI 2026 Para {m_rbi_single.group(1)}"
+
+    # CERT-In variants
+    if "cert-in" in low or "cert in" in low:
+        return "CERT-In 2022 Directions"
+
+    # GLBA variants
+    if "glba" in low:
+        return "GLBA Safeguards"
+
+    # OWASP API Top 10
+    m_owasp = re.search(r"(api\d+:2023)", low)
+    if m_owasp:
+        return f"OWASP {m_owasp.group(1).upper()}"
+
+    return text
 
 
 class EmailDnsPosture(BaseModel):
@@ -93,10 +147,18 @@ class ComplianceFinding(BaseModel):
     @classmethod
     def _normalize_controls(cls, v: Any) -> List[str]:
         if isinstance(v, list):
-            return [str(x).strip() for x in v if str(x).strip()]
-        if isinstance(v, str) and v.strip():
-            return [part.strip() for part in v.split(",") if part.strip()]
-        return []
+            raw_items = [str(x).strip() for x in v if str(x).strip()]
+        elif isinstance(v, str) and v.strip():
+            raw_items = [part.strip() for part in v.split(",") if part.strip()]
+        else:
+            raw_items = []
+
+        deduped: List[str] = []
+        for item in raw_items:
+            canon = canonicalize_control_name(item)
+            if canon and canon not in deduped:
+                deduped.append(canon)
+        return deduped
 
 
 class RiskMetrics(BaseModel):
@@ -129,6 +191,7 @@ class ScanHistorySnapshot(BaseModel):
     asn_details: Dict[str, Any] = Field(default_factory=dict)
     discovered_subdomains: List[str] = Field(default_factory=list)
     resolved_ips: List[str] = Field(default_factory=list)
+    subdomain_ip_map: Dict[str, List[str]] = Field(default_factory=dict)
     expired_certificates: List[Dict[str, Any]] = Field(default_factory=list)
     email_dns_posture: Dict[str, Any] = Field(default_factory=dict)
     dangling_cnames: List[Dict[str, Any]] = Field(default_factory=list)
@@ -162,6 +225,7 @@ class AgentState(TypedDict):
     # OSINT Mapper Data
     discovered_subdomains: List[str]
     resolved_ips: List[str]
+    subdomain_ip_map: Dict[str, List[str]]
     expired_certificates: List[Dict[str, Any]]
     asn_details: Dict[str, Any]
     email_dns_posture: Dict[str, Any]
