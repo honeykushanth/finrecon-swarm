@@ -15,7 +15,12 @@ import dns.resolver
 from langchain_core.messages import HumanMessage, SystemMessage
 
 import batch_runner
-from agents.nodes import _reconcile_findings, sanitize_report_markdown, supervisor_node
+from agents.nodes import (
+    _cap_list_with_summary,
+    _reconcile_findings,
+    sanitize_report_markdown,
+    supervisor_node,
+)
 import llm_factory
 from state_schema import canonicalize_control_name, normalize_findings_list
 from tools.agent_tools import load_bfsi_compliance_kb
@@ -456,6 +461,24 @@ class TestFailoverPdfAndHistory(unittest.TestCase):
         )
         self.assertTrue(landscape_pdf.startswith(b"%PDF-"))
         self.assertGreater(len(landscape_pdf), 2000)
+
+    def test_pdf_tall_3000_char_table_cell_does_not_crash(self):
+        huge_hostnames = ", ".join(f"cdn-edge-node-{i}.aubank.in" for i in range(120))
+        self.assertGreater(len(huge_hostnames), 3000)
+        md_with_huge_cell = (
+            "# FinRecon-Swarm Report\n\n"
+            "## 3. Exposed Attack Surface\n"
+            "| IP Address | Hostnames | Open Ports | Alerts |\n"
+            "|---|---|---|---|\n"
+            f"| 104.18.194.66 | {huge_hostnames} | 80, 443 | Port 80 HTTP |\n"
+        )
+        pdf_bytes = markdown_to_pdf_bytes(md_with_huge_cell, target_domain="aubank.in")
+        self.assertTrue(pdf_bytes.startswith(b"%PDF-"))
+        self.assertGreater(len(pdf_bytes), 1500)
+
+        capped_hosts = _cap_list_with_summary([f"h{i}.aubank.in" for i in range(25)], 6)
+        self.assertEqual(len(capped_hosts), 7)
+        self.assertEqual(capped_hosts[-1], "... (+19 more)")
 
     def test_scan_history_roundtrip(self):
         with tempfile.TemporaryDirectory() as tmpdir:

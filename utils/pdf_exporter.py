@@ -234,13 +234,24 @@ def _compute_col_widths(headers: List[str], num_cols: int, total_width: float) -
     return tuple((w / total_weight) * total_width for w in weights)
 
 
+def _truncate_table_cell(text: str, max_chars: int = 450) -> str:
+    """Caps individual table cell length so no single row exceeds one PDF page height."""
+    if len(text) <= max_chars:
+        return text
+    suffix = " ... [truncated]"
+    return text[: max_chars - len(suffix)].rstrip() + suffix
+
+
 def _render_table(pdf: BFSIReportPDF, table_lines: List[str]):
     """Renders a Markdown pipe-delimited table cleanly with proportional widths & severity colors."""
     rows: List[List[str]] = []
     for line in table_lines:
         stripped = line.strip().strip("|")
         cells = [
-            _soft_wrap_long_tokens(_sanitize_latin1(c.strip()), max_token_len=24)
+            _truncate_table_cell(
+                _soft_wrap_long_tokens(_sanitize_latin1(c.strip()), max_token_len=24),
+                max_chars=450,
+            )
             for c in stripped.split("|")
         ]
         if all(re.fullmatch(r"[:\-\s]*", c) for c in cells):

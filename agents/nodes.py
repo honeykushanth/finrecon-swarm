@@ -488,6 +488,15 @@ def _reconcile_findings(
     return normalized
 
 
+def _cap_list_with_summary(items: List[Any], limit: int) -> List[str]:
+    """Caps long InternetDB lists (e.g., CDN hostnames/CPEs) to protect TPM & PDF layout."""
+    cleaned = [str(x) for x in (items or []) if x is not None and str(x).strip()]
+    if len(cleaned) <= limit:
+        return cleaned
+    remaining = len(cleaned) - limit
+    return cleaned[:limit] + [f"... (+{remaining} more)"]
+
+
 def vuln_compliance_agent_node(state: AgentState) -> Dict[str, Any]:
     """
     Vulnerability & Compliance Analyst: Enriches top CVEs via CISA KEV + EPSS + NVD/OSV,
@@ -507,9 +516,9 @@ def vuln_compliance_agent_node(state: AgentState) -> Dict[str, Any]:
     for ip, info in infra_map.items():
         all_cves.extend(info.get("vulns", []))
         infra_highlights[ip] = {
-            "hostnames": info.get("hostnames", []),
+            "hostnames": _cap_list_with_summary(info.get("hostnames", []), 6),
             "ports": info.get("ports", []),
-            "cpes": info.get("cpes", []),
+            "cpes": _cap_list_with_summary(info.get("cpes", []), 8),
             "bfsi_port_alerts": info.get("bfsi_port_alerts", []),
             "supply_chain_cpes": info.get("supply_chain_cpes", []),
             "raw_cve_count": len(info.get("vulns", [])),
@@ -758,9 +767,9 @@ def report_synthesizer_node(
 
     compact_infra = {
         ip: {
-            "hostnames": info.get("hostnames", []),
+            "hostnames": _cap_list_with_summary(info.get("hostnames", []), 6),
             "ports": info.get("ports", []),
-            "cpes": info.get("cpes", []),
+            "cpes": _cap_list_with_summary(info.get("cpes", []), 8),
             "bfsi_port_alerts": info.get("bfsi_port_alerts", []),
             "supply_chain_cpes": info.get("supply_chain_cpes", []),
             "total_cves_detected": len(info.get("vulns", [])),
