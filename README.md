@@ -19,11 +19,11 @@
 
 ## Key Engineering Highlights
 
-* **Zero-Waste Policy Routing & 3-Tier LLM Failover:** `supervisor_node` acts as a **Deterministic Policy Router** (zero wasted LLM calls on state transitions), reserving LLM quota strictly for reasoning nodes (`vuln_agent` and `report_agent`). Primary synthesis uses Groq `openai/gpt-oss-120b` (JSON Mode) with automatic failover to Groq `openai/gpt-oss-20b` (**Cloud Fast-Tier Fallback**) and then local **Ollama (`llama3.1`)** on HTTP 429, timeout, or outage.
+* **Zero-Waste Policy Routing & 3-Tier LLM Failover:** `supervisor_node` acts as a **Deterministic Policy Router** (zero wasted LLM calls on state transitions), reserving LLM quota strictly for reasoning nodes (`vuln_agent` and `report_agent`). Primary synthesis uses Groq `openai/gpt-oss-120b` (JSON Mode) with automatic failover to Groq `openai/gpt-oss-20b` (**Cloud Fast-Tier Fallback**) and then local **Ollama (`llama3.1`)** on HTTP 429, timeout, or outage, backed by a deterministic report fallback so scans never crash.
 * **Passive Email, DNS Trust & Takeover Checks:** Passively inspects **MX, SPF, DMARC, and CAA** DNS records via the resilient 3-tier resolver (`dnspython` -> OS socket -> Google DoH) and flags dangling `CNAME` records pointing to `NXDOMAIN` targets without sending HTTP requests to target servers.
 * **CISA KEV + FIRST.org EPSS + NVD/OSV Prioritization:** Cross-references CVEs against live **CISA KEV** (ransomware/active exploitation), batch-queries **FIRST.org EPSS** in URL-safe chunks (50 CVEs per batch for hosts with 130+ CVEs) for 30-day exploitation probability (%), and enriches top priority CVEs via **NVD API 2.0** with **OSV.dev** fallback.
 * **Deterministic BFSI Risk Scoring & Compliance Guardrail:** Pydantic v2 schemas (`state_schema.py`) and a deterministic reconciliation pass (`_reconcile_findings`) guarantee no KEV CVE, sensitive port alert, expired certificate, dangling CNAME, or email spoofing gap is ever dropped by an LLM, powering a mathematically grounded **0-100 Risk Score & A-F Grade** mapped across **RBI CTRRAF 2026 (`RBI/DoS/2026-27/410`), CERT-In, PCI-DSS v4.0, EU DORA, NYDFS Part 500, GLBA, and OWASP API Top 10**.
-* **20+ Indian Banks Batch Benchmarking:** `batch_runner.py` + `targets_bfsi_india.csv` passively benchmarks 24 Indian banking institutions across Public Sector, Private Sector, Regional Rural Banks (post-2025 "One State, One RRB" `.bank.in` entities), and Small Finance / Payments / Co-op Banks, generating per-bank deliverables plus aggregated CSV/Markdown/PDF sector reports.
+- **24-Bank Indian BFSI Batch Benchmarking:** `batch_runner.py` + `targets_bfsi_india.csv` passively benchmarks 24 Indian banking institutions across Public Sector, Private Sector, Regional Rural Banks (post-2025 "One State, One RRB" `.bank.in` entities), and Small Finance / Payments / Co-op Banks, generating per-bank deliverables plus aggregated CSV, Markdown, and Landscape A4 PDF sector reports with renewed-certificate CT filtering and tall-cell truncation guards.
 * **Concurrent Network I/O & Resilient Retries:** Uses `ThreadPoolExecutor` concurrency for DNS/DoH resolution and Shodan InternetDB lookups, backed by a thread-local `requests.Session` with exponential retry/backoff.
 * **Executive Streamlit Command Center & Scan History:** Live LangGraph node streaming, Risk Score/Grade card, Altair severity & regulatory framework charts, Email/DNS posture panel, JSON snapshot history (`reports/history/`), a **Sector Benchmark (Batch)** tab, and one-click **PDF, Markdown, CSV, and JSON** exports.
 
@@ -75,6 +75,22 @@ All vulnerability, perimeter, and DNS/email trust findings are evaluated against
 | **GLBA Safeguards Rule** | Consumer financial privacy | Information disclosure & dangling CNAME subdomain takeover risks exposing PII |
 | **OWASP API Top 10** | Open Banking & mobile API security | Unauthenticated API exposure (API1:2023) and SSRF-vulnerable web frameworks (API7:2023) |
 | **RBI CTRRAF 2026 (`DoS/2026-27/410`) & CERT-In** | Indian banking cyber resilience & 6-hr reporting | Legacy subdomains/dangling CNAMEs (Para 49), unpatched KEV/EPSS CVEs (Para 98, Paras 151-155), exposed SSH/RDP (Paras 104/105/110), third-party appliances (Para 126), expired TLS/plaintext/missing CAA (Para 140), missing/weak DMARC/SPF (Paras 175-190) |
+
+---
+
+## Empirical Sector Benchmark Snapshot (24 Indian Banks)
+
+Evaluated 100% passively across 24 Indian banking domains (6 per category; 23/24 full CT coverage + 1 graceful root-domain fallback on upstream `crt.sh` 502, zero pipeline failures):
+
+| Banking Category | Banks | Mean Risk Score | Max Score | DMARC Enforced | Strict SPF (`-all`) | DNS CAA |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Small Finance / Payments / Co-op** | 6 | 42.7 | 79 | 83% (5/6) | 33% (2/6) | 17% (1/6) |
+| **Public Sector Banks (PSUs)** | 6 | 42.2 | 86 | 67% (4/6) | 50% (3/6) | 50% (3/6) |
+| **Regional Rural Banks (RRBs, `.bank.in`)** | 6 | 41.7 | 57 | 67% (4/6) | 67% (4/6) | 0% (0/6) |
+| **Private Sector Banks** | 6 | 38.2 | 45 | 100% (6/6) | 100% (6/6) | 17% (1/6) |
+| **Sector Overall** | **24** | **41.2** | **86** | **79.2% (19/24)** | **62.5% (15/24)** | **20.8% (5/24)** |
+
+*Individual bank snapshots and PDFs remain local in git-ignored `reports/batch/` for responsible disclosure.*
 
 ---
 
@@ -130,13 +146,13 @@ Sample outputs for `scanme.nmap.org` are included in `reports/scanme.nmap.org_bf
 Tests are split into an offline mocked unit suite (also executed automatically via `.github/workflows/ci.yml`) and a live integration suite:
 
 ```powershell
-# Fast offline mocked unit tests (14 checks: validation, DNS/DoH, SPF/DMARC/CAA, dangling CNAME, EPSS chunking, Risk Score, failover, PDF, history)
+# Fast offline mocked unit tests (21 tests: validation, renewed-cert CT filtering, DNS/DoH, SPF/DMARC/CAA, dangling CNAME, EPSS chunking, RBI 2026, canonical controls, Risk Score, failover, batch resume, Portrait/Landscape & tall-cell PDFs)
 python -m unittest tests.test_unit -v
 
-# Live integration tests against scanme.nmap.org and local Ollama failover
+# Live integration tests against scanme.nmap.org and local Ollama failover (4 tests)
 python -m unittest tests.test_integration -v
 
-# Full discovery suite
+# Full discovery suite (25 tests)
 python -m unittest discover -s tests -v
 ```
 
@@ -151,7 +167,7 @@ finrecon-swarm/
 ├── targets_bfsi_india.csv     # 24 DNS-validated Indian banks (PSU, Private, RRB, Small Finance/Payments)
 ├── state_schema.py            # Pydantic v2 models & LangGraph AgentState TypedDict schema
 ├── llm_factory.py             # Groq 120b -> Cloud Fast-Tier Fallback (20b) -> local Ollama failover engine
-├── bfsi_compliance_kb.md      # Authoritative PCI-DSS v4.0, DORA, NYDFS, GLBA, OWASP API KB
+├── bfsi_compliance_kb.md      # Authoritative PCI-DSS v4.0, DORA, NYDFS, GLBA, OWASP API, RBI 2026 & CERT-In KB
 ├── report_template.md         # Executive BFSI report structure template
 ├── requirements.txt           # Cleaned project dependencies
 ├── .env.example               # Environment variable template (safe for version control)
@@ -168,11 +184,11 @@ finrecon-swarm/
 ├── utils/
 │   ├── validation.py          # RFC domain & IPv4 validation/normalization
 │   ├── risk_scoring.py        # Deterministic 0-100 Risk Score, A-F Grade & framework counts
-│   ├── pdf_exporter.py        # Styled A4 executive PDF generator with KPI strip & severity colors
+│   ├── pdf_exporter.py        # Portrait & Landscape A4 executive PDF generator with KPI strip & cell-truncation guard
 │   ├── history.py             # JSON scan snapshot persistence & loader (reports/history/)
 │   └── logging_config.py      # Structured, secret-safe logger
 ├── tests/
 │   ├── test_unit.py           # Offline mocked unit tests
 │   └── test_integration.py    # Live sandbox & local Ollama failover verification tests
-└── reports/                   # Curated sample reports (scanme.nmap.org); history snapshots gitignored
+└── reports/                   # Curated sandbox samples (scanme.nmap.org); reports/history/ and reports/batch/ gitignored
 ```
