@@ -8,3 +8,7 @@ reports/batch/
 *.log
 .DS_Store
 Thumbs.db
+
+# Local demo screen recordings (hosted via GitHub attachments)
+*.mkv
+*.mp4

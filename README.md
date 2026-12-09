@@ -17,6 +17,14 @@
 
 ---
 
+## Live Demo
+
+> End-to-end 100% passive assessment walkthrough against the authorized sandbox (`scanme.nmap.org`), Executive PDF export, and 24-bank Indian BFSI Sector Benchmark overview.
+
+https://github.com/user-attachments/assets/3fe19e52-498a-426b-a0dc-cd6158a4638d
+
+---
+
 ## Key Engineering Highlights
 
 * **Zero-Waste Policy Routing & 3-Tier LLM Failover:** `supervisor_node` acts as a **Deterministic Policy Router** (zero wasted LLM calls on state transitions), reserving LLM quota strictly for reasoning nodes (`vuln_agent` and `report_agent`). Primary synthesis uses Groq `openai/gpt-oss-120b` (JSON Mode) with automatic failover to Groq `openai/gpt-oss-20b` (**Cloud Fast-Tier Fallback**) and then local **Ollama (`llama3.1`)** on HTTP 429, timeout, or outage, backed by a deterministic report fallback so scans never crash.
