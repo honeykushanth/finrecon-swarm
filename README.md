@@ -19,9 +19,9 @@
 
 ## Live Demo
 
-> End-to-end 100% passive assessment walkthrough against the authorized sandbox (`scanme.nmap.org`), Executive PDF export, and 24-bank Indian BFSI Sector Benchmark overview.
+> **Demo Video:** End-to-end 100% passive BFSI assessment walkthrough showcasing live LangGraph agent orchestration, deterministic risk scoring, Executive PDF export, and the 24-bank Indian BFSI Sector Benchmark dashboard.
 
-https://github.com/user-attachments/assets/3fe19e52-498a-426b-a0dc-cd6158a4638d
+https://github.com/user-attachments/assets/a936f082-8860-4626-a3db-101f48269e07
 
 ---
 
